@@ -11,6 +11,19 @@ export function goalsDone(v: PlayerView): boolean {
   return v.ruleset.parks[me.park]!.goals.every((a) => countAttribute(v.ruleset, me.planted, a) >= goalTop(v.ruleset));
 }
 
+/** 本轮还能再种几棵：看空位，也看手里还有几张牌。 */
+export function morePlants(v: PlayerView): number {
+  const me = v.players[v.me]!;
+  if (v.phase !== 'commit' || me.ready) return 0;
+  return Math.max(0, Math.min(1 + me.extraPlants - me.placed.length, v.hand.length));
+}
+
+/** 只扣一张就确认时，要不要先问一声。 */
+export function askMore(v: PlayerView): boolean {
+  const me = v.players[v.me]!;
+  return me.extraPlants > 0 && me.placed.length > 0 && morePlants(v) > 0;
+}
+
 /** 按当前局面列出最多三条：先是本轮事件，再是最接近的目标和里程碑。 */
 export function hints(v: PlayerView): string[] {
   if (v.phase === 'opening' || v.phase === 'over') return [];

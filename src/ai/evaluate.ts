@@ -50,6 +50,12 @@ export interface Context {
   totals?: number[];
   /** 某张牌对某位玩家的吸引力，键为“座位|牌”。 */
   appeals: Map<string, number>;
+  /** 对手各属性的张数（自己的为 null）和生态栖息加成。 */
+  rivals: ({ counts: number[]; plus: number } | null)[];
+  /** 移栽会改变对手的张数，因而改变事件比较；按改变后的最大值缓存。 */
+  variants: Map<string, Context>;
+  /** 多抽一张牌值多少，按抽之前的手牌数缓存。 */
+  drawGains: Map<number, number>;
 }
 
 interface Tables {
@@ -143,6 +149,9 @@ export function makeContext(view: PlayerView, weights: Weights = BALANCED): Cont
     tables: new Map(),
     callGains: new Map(),
     appeals: new Map(),
+    rivals: players.map((p, i) => (i === me ? null : { counts: counts(view, p.planted), plus: activePerk(rs, p, 'event_count')?.plus ?? 0 })),
+    variants: new Map(),
+    drawGains: new Map(),
   };
 }
 
@@ -232,7 +241,9 @@ export function waitValue(ctx: Context, a: Attribute, n: number, crowd: number):
   if (ctx.turnsAfter < 1) return 0;
   const ability = abilityValue(ctx, a, 1);
   const held = ctx.view.hand.some((x) => cards[x]!.attributes.includes(a));
-  const reach = n >= c.milestone_points_threshold ? 1 : held ? 0.75 : 0.35;
+  // 还差几个才能拿分：差得越多，越难等到
+  const missing = c.milestone_points_threshold - n;
+  const reach = missing < 1 ? 1 : (held ? 0.75 : 0.35) * 0.4 ** (missing - 1);
   const value = reach * Math.max(c.milestone_points, ability) + (1 - reach) * ability;
   // 每轮只能占一个，等着占的越多，越轮不过来。0.6 由不同取值同桌对打选出，见 docs/balance-log.md
   return 0.6 * value * ctx.slotNext[INDEX[a]]! * Math.min(1, (ctx.turnsAfter * c.milestones_per_round) / Math.max(1, crowd));
@@ -266,7 +277,7 @@ function eventValue(ctx: Context, chance: (e: EventEffect, now: boolean) => numb
   return v;
 }
 
-/** 本轮要是暴风雨，付最便宜的代价大约损失多少。扣分最多扣到0。 */
+/** 本轮要是暴风雨，付最便宜的代价大约损失多少。 */
 function stormCost(ctx: Context, handCount: number): number {
   const now = ctx.events.find((e) => e.now)?.effect;
   if (now?.type !== 'storm') return 0;
@@ -277,7 +288,7 @@ function stormCost(ctx: Context, handCount: number): number {
   let best = Infinity;
   for (let k = 0; k <= Math.min(now.costs, handCount); k++) {
     if (k < now.costs && !now.options.includes('lose_1_point') && k < handCount) continue;
-    best = Math.min(best, k * card + Math.min(now.costs - k, mine.eventPoints));
+    best = Math.min(best, k * card + (now.options.includes('lose_1_point') ? now.costs - k : 0));
   }
   return best;
 }
@@ -343,4 +354,53 @@ function handValue(ctx: Context, planted: readonly CardId[], hand: readonly Card
 
 export function positionValue(ctx: Context, planted: readonly CardId[], hand: readonly CardId[]): number {
   return plantedValue(ctx, ctx.view.players[ctx.view.me]!.park, planted) + handValue(ctx, planted, hand);
+}
+
+/** 每种植物各一张，代表未知的牌。 */
+export function samples(view: PlayerView): CardId[] {
+  return Object.keys(view.ruleset.plants).map((id) => `${id}#1`);
+}
+
+/** 多抽一张牌平均值多少。 */
+export function drawGain(ctx: Context, planted: readonly CardId[], hand: readonly CardId[]): number {
+  let v = ctx.drawGains.get(hand.length);
+  if (v === undefined) {
+    const all = samples(ctx.view);
+    v = all.reduce((sum, c) => sum + handValue(ctx, planted, [...hand, c]), 0) / all.length - handValue(ctx, planted, hand);
+    ctx.drawGains.set(hand.length, v);
+  }
+  return v;
+}
+
+/** 移栽后的事件形势：对手 target 失去 lose、得到 get。返回用于估自己的局面，和对手在本轮事件上的损失。 */
+export function afterTransplant(ctx: Context, target: number, lose: CardId, get: CardId): { ctx: Context; harm: number } {
+  const attrs = attrsOf(ctx.view);
+  const mine = ctx.view.players[ctx.view.me]!;
+  const rival = ctx.rivals[target]!;
+  const c = rival.counts.slice();
+  for (const i of attrs.get(lose)!) c[i]!--;
+  for (const i of attrs.get(get)!) c[i]!++;
+  const types = (x: readonly number[]): number => x.filter((n) => n > 0).length;
+  const plus = c[INDEX.habitat]! >= ctx.view.ruleset.config.milestone_ability_threshold ? rival.plus : 0; // 减到门槛以下，能力暂停
+  const up = (n: number, p: number): number => (n > 0 ? n + p : 0);
+  const others = ctx.rivals.map((r, i) => (i === target ? { counts: c, plus } : r)).filter((r) => r !== null);
+  const rivalMax = c.map((_, i) => Math.max(...others.map((r) => up(r.counts[i]!, r.plus))));
+  const rivalTypes = Math.max(...others.map((r) => up(types(r.counts), r.plus)));
+  const key = `${rivalMax.join()}|${rivalTypes}`;
+  let next = ctx.variants.get(key);
+  if (!next) ctx.variants.set(key, (next = { ...ctx, rivalMax, rivalTypes, tables: new Map() }));
+  // 对手原本能在本轮事件得分，移栽后得不到
+  let harm = 0;
+  const now = ctx.events.find((e) => e.now)?.effect;
+  if (now?.type === 'most' || now?.type === 'most_attribute_types') {
+    const measure = (x: readonly number[]): number => (now.type === 'most' ? x[INDEX[now.attribute]]! : types(x));
+    const own = counts(ctx.view, mine.planted);
+    const before = Math.max(measure(own), ...ctx.rivals.filter((r) => r !== null).map((r) => up(measure(r.counts), r.plus)));
+    for (const i of attrs.get(get)!) own[i]!--;
+    for (const i of attrs.get(lose)!) own[i]!++;
+    const after = Math.max(measure(own), now.type === 'most' ? rivalMax[INDEX[now.attribute]]! : rivalTypes);
+    const wins = (x: number, top: number): number => (x > 0 && x >= top ? 1 : 0);
+    harm = now.points * (wins(up(measure(rival.counts), rival.plus), before) - wins(up(measure(c), plus), after));
+  }
+  return { ctx: next, harm };
 }

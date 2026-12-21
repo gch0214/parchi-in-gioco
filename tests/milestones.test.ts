@@ -118,16 +118,33 @@ test('城市名片：每轮可成交两次，但只能喊价一次', () => {
   expect(r.state.players[0]!.trades).toBe(2);
 });
 
-test('快速恢复：技能结算后抽牌，庇护和被抵消的技能同样有效；作废的技能不算', () => {
-  const m = { pioniere: 'ability' as const };
-  const o = { parks: ['sempione', 'portello', 'forlanini'], planted: [['betulla', 'ontano'], ['pioppo_bianco', 'pino_nero'], []], milestones: [m, m, {}] };
-  const r = play(reveal(setup({ ...o, hands: [['robinia'], ['platano']] }), { 0: ['robinia#1:skill'] }).state,
-    [0, { type: 'skill', skill: 'trapianto', own: 'betulla#1', target: 1, theirs: 'pino_nero#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }]);
-  expect(r.events.filter((e) => e.type === 'perk')).toEqual([{ type: 'perk', player: 1, attribute: 'pioniere' }, { type: 'perk', player: 0, attribute: 'pioniere' }]);
-  expect(r.state.players[0]!.hand).toHaveLength(1);
-  expect(r.state.players[1]!.hand).toContain('robinia#1');
-  const failed = reveal(setup({ ...o, hands: [['frassino']] }), { 0: ['frassino#1:skill'] });
-  expect(failed.events.map((e) => e.type)).not.toContain('perk');
+const pio = { pioniere: 'ability' as const };
+const pioneers = { parks: ['sempione', 'portello', 'forlanini'], planted: [['betulla', 'ontano'], ['pioppo_bianco', 'pino_nero'], []], milestones: [pio, pio, {}] };
+const drew = (r: { events: { type: string }[] }) => r.events.filter((e) => e.type === 'drew').length;
+
+test('快速恢复：用完技能后，再种一棵和抽一张牌只能选一样', () => {
+  const s = reveal(setup({ ...pioneers, hands: [['tiglio', 'olmo'], ['cedro']], nursery: ['acero'] }), { 0: ['tiglio#1:skill'] }).state;
+  const mid = play(s, [0, { type: 'skill', skill: 'propagazione', take: 'acero#1' }]);
+  expect([drew(mid), legalActions(mid.state, 0)]).toEqual([0, [{ type: 'plant', card: 'olmo#1' }, { type: 'skill_draw' }, { type: 'skip_plant' }]]);
+  const plant = play(mid.state, [0, { type: 'plant', card: 'olmo#1' }]);
+  expect([drew(plant), plant.state.players[0]!.hand.length, plant.state.players[0]!.planted.length, plant.state.phase]).toEqual([0, 0, 4, 'milestone']);
+  const draw = play(mid.state, [0, { type: 'skill_draw' }]);
+  expect([drew(draw), draw.state.players[0]!.hand.length, draw.state.players[0]!.planted.length, draw.state.phase]).toEqual([1, 2, 3, 'milestone']);
+  expect(draw.events).toContainEqual({ type: 'perk', player: 0, attribute: 'pioniere' });
+});
+
+test('快速恢复：没有手牌也能抽；资源调配可改为抽牌；打出庇护不触发；主动放弃的不能抽', () => {
+  const empty = play(reveal(setup({ ...pioneers, hands: [['tiglio']], nursery: ['acero'] }), { 0: ['tiglio#1:skill'] }).state, [0, { type: 'skill', skill: 'propagazione', take: 'acero#1' }]).state;
+  expect(kinds(empty, 0)).toEqual(['skill_draw', 'skip_plant']);
+
+  const swap = play(reveal(setup({ ...pioneers, hands: [['cedro', 'olmo']], nursery: ['acero'] }), { 0: ['cedro#1:skill'] }).state, [0, { type: 'skill', skill: 'scambio', give: [], take: [] }]).state;
+  expect(kinds(swap, 0)).toEqual(['plant', 'skill_draw']);
+  expect(play(swap, [0, { type: 'skill_draw' }]).state.players[0]!.hand).toHaveLength(2);
+
+  const s = reveal(setup({ ...pioneers, hands: [['robinia'], ['platano']] }), { 0: ['robinia#1:skill'] }).state;
+  const r = play(s, [0, { type: 'skill', skill: 'trapianto', own: 'betulla#1', target: 1, theirs: 'pino_nero#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }]);
+  expect([drew(r), r.state.pending]).toEqual([0, { type: 'after_skill', player: 0, draw: 1 }]); // 被抵消，仍可二选一
+  expect(play(s, [0, { type: 'skip_skill' }]).state.phase).toBe('milestone');
 });
 
 test('生物走廊：占领当轮就生效；实际为0时不得分；不影响目标', () => {

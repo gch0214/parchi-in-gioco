@@ -1,5 +1,6 @@
 // 完整规则书。网页内阅读与打印同用这一份；数值和卡牌内容都取自数据文件，不会与实际规则脱节。
 import { ATTRIBUTES, goalPoints, goalTop, type Attribute, type Ruleset, type SkillId } from '../engine/index.ts';
+import { CURRENT } from './versions.ts';
 import { icon } from './icons.ts';
 import { ATTR, effectText, perkText, skillText } from './text.ts';
 
@@ -9,6 +10,11 @@ export function tipChip(a: Attribute, extra = '', goal = false): string {
 }
 
 export const SKILLS: readonly SkillId[] = ['protezione', 'propagazione', 'trapianto', 'rigenerazione', 'scambio'];
+
+/** 卡牌里的属性标签：点它照常打开这张牌，并弹出说明。 */
+export function cardChip(a: Attribute, goal = false): string {
+  return `<span class="chip a-${a}${goal ? ' goal' : ''}" data-tip="attr|${a}">${icon(a)}${ATTR[a].zh}</span>`;
+}
 
 export function chip(a: Attribute, extra = '', goal = false): string {
   return `<span class="chip a-${a}${goal ? ' goal' : ''}">${icon(a)}${ATTR[a].zh}${extra}</span>`;
@@ -87,14 +93,16 @@ export function rulebook(rs: Ruleset): string {
       <h4>3. 秘密扣牌</h4><p>每人选一张手牌，面朝下放在自己的公园前。<b>牌的方向表示用途：</b></p>
       <div class="ways"><figure><i class="back h"></i><figcaption><b>横放：种植</b></figcaption></figure><figure><i class="back v"></i><figcaption><b>竖放：使用技能</b></figcaption></figure></div>
       <ul><li>方向是公开的，牌面保密。所有人扣好之前可以改；都扣好之后不能再改。</li><li>有手牌就必须扣一张；没有手牌则跳过。</li><li>庇护不能竖放。因事件或专属技能多扣的牌都必须横放，所以每人每轮至多竖放一张。</li></ul>
-      <h4>4. 同时亮牌</h4><ol><li>所有人同时翻开。横放的植物<b>全部先种下</b>。</li><li>然后从起始玩家开始，按座位顺序逐个结算竖放的技能。技能的目标在轮到自己时才选。</li></ol>
+      <h4>4. 同时亮牌</h4><ol><li>所有人同时翻开。横放的植物<b>全部先种下</b>。</li><li>然后从起始玩家开始，按座位顺序逐个结算竖放的技能。技能的目标在轮到自己时才选。</li>
+      <li>用完育苗、再生或移栽后，可以<b>再从手里种一棵</b>，也可以不种。然后才轮到下一位结算技能。</li></ol>
       <h4>5. 占领里程碑</h4><p>从起始玩家开始，按座位顺序，每人可占领最多${c.milestones_per_round}个里程碑，也可以不占。见“里程碑”一节。</p>
       <h4>6. 结算事件</h4><p>按事件牌结算。然后起始玩家标记交给左侧下一位，开始新的一轮。</p>`],
 
     ['skills', '五种植物技能', `<p>竖放扣下的牌，亮牌后发动技能，结算后进入弃牌堆。庇护是例外：它只能从手牌打出。</p>
       ${table(['技能', '效果'], SKILLS.map((k) => [`${skillText(rs, k).zh}<br><small>${skillText(rs, k).it}</small>`, skillText(rs, k).text]))}
-      <ul><li><b>没有目标：</b>轮到你时没有可选的目标（例如弃牌堆是空的），这张牌直接弃掉。你也可以主动放弃技能，牌同样弃掉。</li>
-      <li><b>移栽：</b>双方都至少要有一张已种植的植物。宣布要换的两张牌后，先问对方是否抵消。用庇护抵消时，庇护进弃牌堆，${gain ? '对方获得这张移栽牌，加入手牌' : '移栽牌也进弃牌堆'}，植物不动。用${cave}的专属技能抵消时，移栽牌照常进弃牌堆。</li>
+      <ul><li><b>技能后再种一棵：</b>育苗、再生、移栽结算后，可以再选一张手牌种下，也可以不种；没有手牌就跳过。手牌用掉不补。资源调配本来就包含种一张手牌，不再另外多种。庇护是响应，也不能多种。</li>
+      <li><b>没有目标：</b>轮到你时没有可选的目标（例如弃牌堆是空的），这张牌直接弃掉；育苗、再生、移栽此时仍可再种一棵。主动放弃技能的，牌同样弃掉，但不能再种，也不能抽牌。</li>
+      <li><b>移栽：</b>双方都至少要有一张已种植的植物。宣布要换的两张牌后，先问对方是否抵消。用庇护抵消时，庇护进弃牌堆，${gain ? '对方获得这张移栽牌，加入手牌' : `移栽牌也进弃牌堆${rs.abilities.skills.protezione.drawCards ? `，打出庇护的人抽${rs.abilities.skills.protezione.drawCards}张牌` : ''}`}，植物不动。用${cave}的专属技能抵消时，移栽牌照常进弃牌堆。无论怎样被抵消，发动移栽的人仍可再种一棵。</li>
       ${gain ? '<li><b>得到的移栽牌：</b>从下一轮起才能扣下，本轮也不能用资源调配种下。但它已是手牌，可以用来付暴风雨的代价，也可能被随机传走。</li>' : ''}
       <li><b>没有目标不能竖放移栽：</b>扣牌时，如果所有对手都没有可选的植物，移栽牌只能横放。扣下后才失去所有目标的，直接弃掉，没有效果。</li>
       <li><b>资源调配：</b>可以换0–${maxSwap}张，但之后必须种下一张手牌。发动后手里没有牌的话，不能使用。</li></ul>`],
@@ -109,7 +117,7 @@ export function rulebook(rs: Ruleset): string {
 
     ['events', '城市事件', `${table(['事件', '效果'], events.map((e) => [`${e.zh}<br><small>${e.it}</small>`, effectText(e.effect)]))}
       <ul><li><b>“最多”类：</b>实际数量至少要有1个才能得分。并列时，并列的人都得全部分数。</li>
-      <li><b>${events.find((e) => e.effect.type === 'storm')?.zh ?? ''}：</b>每人要付${costs}份代价，每份任选：弃1张手牌，或扣1分事件积分。所以付法有三种：弃2张；弃1张并扣1分；扣2分。手牌不够时，不足的部分只能扣分。事件积分最多扣到0，不会变成负数。</li>
+      <li><b>${events.find((e) => e.effect.type === 'storm')?.zh ?? ''}：</b>每人要付${costs}份代价，每份任选：弃1张手牌，或扣1分事件积分。所以付法有三种：弃2张；弃1张并扣1分；扣2分。手牌不够时，不足的部分只能扣分。事件积分可以扣成负数，计入总分。</li>
       <li><b>暴风雨怎么同时选：</b>每人把要弃的手牌面朝下放在面前，不弃就空着，所有人一起翻开，再各自扣分。只有${cave}的专属技能可以免除全部代价，也在这时一起公开；庇护和“${perkText(rs, 'ombra').zh}”都不行。</li>
       <li><b>${events.find((e) => e.effect.type === 'pass_left_random')?.zh ?? ''}：</b>先由每人左侧的玩家从你的手牌中随机抽一张，所有人都抽好后再一起收入手中。没有手牌的人不传，但仍会收到。</li>
       <li><b>市政施工：</b>只禁止普通的苗圃交换，不影响植物技能、专属技能和玩家之间的交易。</li></ul>`],
@@ -131,7 +139,7 @@ export function rulebook(rs: Ruleset): string {
       <dt>误把庇护竖放了怎么办？</dt><dd>亮牌时直接弃掉，没有效果。</dd>
       <dt>移栽让别人的属性达到条件，会打断结算吗？</dt><dd>不会。都等到里程碑阶段再占。</dd>
       <dt>有“${perkText(rs, 'ombra').zh}”的玩家，自己能发动移栽吗？</dt><dd>能。只是别人不能动他的植物。遮荫少于${c.milestone_ability_threshold}个时能力暂停，这时可以被移栽。</dd>
-      <dt>“${perkText(rs, 'pioniere').zh}”什么时候抽牌？</dt><dd>技能结算之后。打出庇护、技能被对方抵消时也能抽；没有目标或主动放弃时不能。</dd>
+      <dt>“${perkText(rs, 'pioniere').zh}”怎么用？</dt><dd>用完育苗、再生或移栽后，在“再种一棵”和“不种，抽一张牌”之间二选一，不能都要；没有手牌时也能抽。用资源调配时，可以不种手牌，改为抽一张。技能被抵消或失去目标时同样可以；打出庇护、主动放弃技能时不能。</dd>
       <dt>“${perkText(rs, 'habitat').zh}”会影响公园目标吗？</dt><dd>不会，也不能让实际为0的属性得分。它只在事件比较数量时有用。</dd>
       <dt>Parco Nord 的专属技能怎么用？</dt><dd>扣牌时弃一张手牌，然后多扣一张横放的牌。弃牌之后，剩下的手牌必须够扣满。</dd>
       <dt>Boscoincittà 的专属技能要等多久？</dt><dd>喊价或响应成交都算。在自己的回合内使用；如果回合已过、因响应而成交，就在成交后立即决定。</dd>
@@ -143,7 +151,7 @@ export function rulebook(rs: Ruleset): string {
       <p><b>计分：</b>植物每张${c.points_per_plant}分；目标${goalText(rs)}；里程碑；事件；${c.hand_cards_per_point ? `手牌每${c.hand_cards_per_point}张1分。` : ''}</p>`],
   ];
 
-  return `<article class="book"><header><p>Parchi in gioco!</p><h2>公园大作战</h2><p>规则书 · 作者 Zimu</p></header>
+  return `<article class="book"><header><p>Parchi in gioco!</p><h2>公园大作战</h2><p>规则书 · 作者 Zimu · 规则版本 ${CURRENT.id}</p></header>
     <nav class="toc" aria-label="目录">${sections.map(([id, t], i) => `<button type="button" data-act="toc|${id}">${i + 1}. ${t}</button>`).join('')}</nav>
     ${sections.map(([id, t, html], i) => `<section id="rule-${id}"><h3>${i + 1}. ${t}</h3>${html}</section>`).join('')}
     <footer><p>植物的属性是为游戏设定的简化标签，不代表植物的全部生态功能。“公共价值”是游戏指标，不是对真实公园的评价。本游戏与公园管理机构、米兰市政府及任何品牌无关。</p></footer></article>`;

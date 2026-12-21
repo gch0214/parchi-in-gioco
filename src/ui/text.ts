@@ -7,10 +7,10 @@ export const ATTR: Record<Attribute, { zh: string; it: string }> = {
 
 export function skillText(rs: Ruleset, id: SkillId): { zh: string; it: string; text: string } {
   const all: Record<SkillId, { zh: string; it: string; text: string }> = {
-    protezione: { zh: '庇护', it: 'Protezione', text: `从手牌打出，抵消一次针对自己的移栽${rs.abilities.skills.protezione.gainCard ? '，并获得对方的这张移栽牌（下一轮起才能扣下）' : ''}。不能竖放，已扣下的也不能用来抵消。` },
-    propagazione: { zh: '育苗', it: 'Propagazione', text: '从苗圃取一张植物直接种下，苗圃随即补牌。' },
-    trapianto: { zh: '移栽', it: 'Trapianto', text: '用自己一张已种植的植物，强制换走另一位玩家的一张。' },
-    rigenerazione: { zh: '再生', it: 'Rigenerazione', text: '从弃牌堆选一张植物直接种下，不能选刚弃掉的这张。' },
+    protezione: { zh: '庇护', it: 'Protezione', text: `从手牌打出，抵消一次针对自己的移栽${rs.abilities.skills.protezione.gainCard ? '，并获得对方的这张移栽牌（下一轮起才能扣下）' : rs.abilities.skills.protezione.drawCards ? `，再抽${rs.abilities.skills.protezione.drawCards}张牌` : ''}。不能竖放，已扣下的也不能用来抵消。` },
+    propagazione: { zh: '育苗', it: 'Propagazione', text: '从苗圃取一张植物直接种下，苗圃随即补牌。之后可再种一张手牌。' },
+    trapianto: { zh: '移栽', it: 'Trapianto', text: '用自己一张已种植的植物，强制换走另一位玩家的一张。之后可再种一张手牌。' },
+    rigenerazione: { zh: '再生', it: 'Rigenerazione', text: '从弃牌堆选一张植物直接种下，不能选刚弃掉的这张。之后可再种一张手牌。' },
     scambio: { zh: '资源调配', it: 'Scambio', text: `用最多${rs.abilities.skills.scambio.maxCards}张手牌与苗圃等量交换，然后种下一张手牌。` },
   };
   return all[id];
@@ -35,7 +35,7 @@ export const STATUS: Record<MilestoneStatus, string> = { none: '未占领', poin
 
 /** 能力发挥作用时的简短提示。 */
 const PERK_NOTE: Record<Attribute, string> = {
-  bosco: '多抽一张', acqua: '多换了一张', ombra: '不能被移栽', ornamento: '完成第二次交易', pioniere: '抽一张牌', habitat: '比较时数量加1',
+  bosco: '多抽一张', acqua: '多换了一张', ombra: '不能被移栽', ornamento: '完成第二次交易', pioniere: '改为抽一张牌', habitat: '比较时数量加1',
 };
 
 export function effectText(e: EventEffect): string {
@@ -50,6 +50,33 @@ export function effectText(e: EventEffect): string {
     }
   };
   return main() + extra;
+}
+
+/** 每轮开始的事件卡片：这轮你要做什么。 */
+export function eventTodo(e: EventEffect): string {
+  const extra = e.block_nursery_trade ? '这轮不能与苗圃交换。' : '';
+  const main = (): string => {
+    switch (e.type) {
+      case 'most': return `这轮结束时比谁的${ATTR[e.attribute].zh}多。多种带${ATTR[e.attribute].zh}的植物，数量最多就得${e.points}分。`;
+      case 'most_attribute_types': return `这轮结束时比谁的属性种类多。种下你还没有的属性，种类最多就得${e.points}分。`;
+      case 'storm': return `这轮结束时要付${e.costs}份代价，每份弃1张手牌，或扣1分。扣牌时想好要留几张手牌。`;
+      case 'extra_plant': return `扣牌时可以扣${1 + e.cards}张：第一张种植或用技能，第二张只能种植。`;
+      case 'pass_left_random': return `这轮结束时，你的手牌会被随机抽走${e.cards}张，传给左侧玩家。想用的牌可以先打出来。`;
+    }
+  };
+  return main() + extra;
+}
+
+/** 事件影响到某一步时，在旁边的简短提醒；不影响则为空。 */
+export function eventReminder(e: EventEffect | undefined, step: 'nursery' | 'commit' | 'milestone'): string {
+  if (!e) return '';
+  if (step === 'nursery') return e.block_nursery_trade ? '本轮不能交换' : '';
+  if (e.type === 'most') return `本轮比${ATTR[e.attribute].zh}`;
+  if (e.type === 'most_attribute_types') return '本轮比属性种类';
+  if (step === 'milestone') return '';
+  if (e.type === 'storm') return `轮末有暴风雨，要付${e.costs}份代价`;
+  if (e.type === 'pass_left_random') return '轮末会随机传走手牌';
+  return '';
 }
 
 export function playerName(v: PlayerView, id: PlayerId): string {
@@ -98,7 +125,7 @@ export function eventText(v: PlayerView, e: GameEvent): string | null {
     case 'points': return `${n(e.player)}${e.points > 0 ? '得' : '扣'}${Math.abs(e.points)}分${e.reason === 'ability' ? '（专属技能）' : ''}`;
     case 'discarded': return `${n(e.player)}弃掉${cs(e.cards)}`;
     case 'storm_paid': {
-      const parts = [...(e.cards.length ? [`弃掉${cs(e.cards)}`] : []), ...(e.lost ? [`扣${e.lost}分`] : e.points ? ['事件积分已是0，不扣分'] : [])];
+      const parts = [...(e.cards.length ? [`弃掉${cs(e.cards)}`] : []), ...(e.points ? [`扣${e.points}分`] : [])];
       return `暴风雨：${n(e.player)}${parts.join('，') || '没有手牌可弃'}`;
     }
     case 'passed_left': return `${n(e.player)}传给${n(e.to)}${e.cards ? cs(e.cards) : '一张牌'}`;

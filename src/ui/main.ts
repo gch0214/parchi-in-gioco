@@ -1,17 +1,18 @@
 import './style.css';
 import { canTransplant, createRuleset, sameAction, type Action, type CardId, type PlayerView } from '../engine/index.ts';
-import { goalsDone } from './hints.ts';
+import { askMore, goalsDone, morePlants } from './hints.ts';
 import { SCENE } from './icons.ts';
 import { card, renderGame, tutorBar, type Button, type TutorTip } from './render.ts';
 import { chip, rulebook } from './rulebook.ts';
 import { complete, toggle, tokensOf, type Selection } from './select.ts';
 import { ME, Session, type GameSetup, type Saved, type Table } from './session.ts';
 import {
-  ABOUT, boardSheet, cardSheet, groupOf, helpSheet, lessonSheet, listSheet, logSheet, milestoneSheet, pickSheet, resultSheet, roundSheet, seatSheet, sheetHtml, stormSheet,
+  ABOUT, boardSheet, cardSheet, eventSheet, groupOf, helpSheet, lessonSheet, listSheet, logSheet, milestoneSheet, pickSheet, resultSheet, roundSheet, seatSheet, sheetHtml, skipMilestoneSheet, stormSheet,
   type SheetView,
 } from './sheets.ts';
-import { ATTR, perkText, playerName, skillText, tipText, USE } from './text.ts';
+import { ATTR, eventReminder, perkText, playerName, skillText, tipText, USE } from './text.ts';
 import { Tutorial } from './tutorial.ts';
+import { BUILD, CURRENT, versionList } from './versions.ts';
 
 const app = document.getElementById('app')!;
 const toasts = document.getElementById('toasts')!;
@@ -19,7 +20,7 @@ const printArea = document.getElementById('print')!;
 const dlg = document.getElementById('dlg') as HTMLDialogElement;
 const SPEEDS = [['慢速', 1700], ['正常', 1000], ['快速', 130]] as const;
 const FAST = 2;
-const KEY = 'parchi:v5';
+const KEY = 'parchi:v6';
 
 interface Sheet { view: () => SheetView; sel?: Selection }
 
@@ -37,6 +38,11 @@ if (!SPEEDS[speed]) speed = 1;
 let hintsOn = load('hints') !== false;
 let hintsOpen = true;
 let goalsShown = false;
+/** 操作提醒：事件卡片、少种一棵、里程碑等。 */
+let remindOn = load('remind') !== false;
+let eventShown = 0;
+/** 本轮已提醒过跳过里程碑。 */
+let skipShown = 0;
 let setup: GameSetup = { playerCount: 4, seed: '', park: '', style: 'full', ...(load('setup') as Partial<GameSetup> | null) };
 
 function load(k: string): unknown {
@@ -66,6 +72,7 @@ function renderStart(): void {
   const fresh = !load('seen');
   app.innerHTML = `<div class="start">${SCENE}<div class="inner">
     <h1>公园大作战</h1><p class="sub">Parchi in gioco! 经营一座米兰公园，六轮后公共价值最高者获胜。</p><p class="author">作者 Zimu</p>
+    <section class="release"><p><b>当前版本 ${CURRENT.id}</b>　${CURRENT.title}<br><small>提交号 ${BUILD} · ${CURRENT.date}</small></p><button class="btn" data-act="versions">更新记录</button></section>
     ${load('game') ? '<button class="btn primary wide" data-act="resume">继续上一局</button>' : ''}
     <section class="lead${fresh ? ' fresh' : ''}"><div><h2>${fresh ? '第一次玩？先走一遍教程' : '新手教程'}</h2><p>边玩边学，约5分钟。随时可以退出。</p></div><button class="btn${fresh ? ' primary' : ''}" data-act="tutorial">${load('tut') ? '继续教程' : '新手教程'}</button></section>
     <form id="setup">
@@ -92,6 +99,8 @@ function begin(t: Table): void {
   resultShown = false;
   goalsShown = false;
   roundShown = t.view.round - 1;
+  eventShown = t.view.round;
+  skipShown = 0;
   save('seen', true);
   save('active', t instanceof Tutorial ? 'tut' : 'game');
   closeSheet();
@@ -152,6 +161,14 @@ function schedule(): void {
       resultShown = true;
       timer = window.setTimeout(showResult, 500);
     }
+    return;
+  }
+  if (remindOn && v.phase !== 'opening' && eventShown < v.round) {
+    const { round } = v;
+    timer = window.setTimeout(() => {
+      eventShown = round;
+      openSheet({ view: () => eventSheet(v) });
+    }, 300);
     return;
   }
   const mine = v.pending && v.waiting.includes(ME) && v.pending.type !== 'opening';
@@ -269,14 +286,24 @@ function decide(): void {
       const skip = find((a) => a.type === 'skip_skill').map((a) => button(a, '放弃技能'));
       return pick(`${zh(p.card)}：${sk.zh}`, sk.text, can.filter((a) => a.type === 'skill'), p.skill === 'scambio' ? '确认，接着种植' : '发动', skip);
     }
-    case 'must_plant': return pick('资源调配', '现在选一张手牌种下。', can, '种下', [], [], '', false, hintsOn);
+    case 'must_plant':
+    case 'after_skill': {
+      const plants = can.filter((a) => a.type === 'plant');
+      const extra = legal.flatMap((a) => (a.type === 'skill_draw' ? [button(a, `抽${p.draw === 1 ? '一' : p.draw}张牌`)] : a.type === 'skip_plant' ? [button(a, '不种了')] : []));
+      const draw = p.draw > 0 ? '也可以不种，改为抽一张牌。' : '';
+      if (p.type === 'must_plant') return pick('资源调配', `现在选一张手牌种下。${draw}`, plants, '种下', extra, [], '', false, hintsOn);
+      if (!legal.some((a) => a.type === 'plant')) return simple('技能用完了', '<p>你没有可以种的手牌，可以抽一张牌。</p>', extra);
+      // 教程里种植按钮不可选，仍列出手牌
+      return pick('还可以从手里种一棵', `选一张种下，也可以不种。${draw}`, plants.length ? plants : [], '选一张种下', extra, [], '', plants.length === 0, hintsOn);
+    }
     case 'milestone': {
-      const pass = find((a) => a.type === 'milestone_pass').map((a) => button(a, '这轮先不占'))[0] ?? null;
-      const s: Sheet = { sel: { options: can.filter((a) => a.type === 'milestone'), picks: [] }, view: () => milestoneSheet(table!.view, s.sel!, pass) };
+      const skip = find((a) => a.type === 'milestone_pass').map((a) => button(a, '这轮先不占'))[0] ?? null;
+      const pass = skip && remindOn && !tutorial() && skipShown < v.round ? { ...skip, act: 'skip-milestone' } : skip;
+      const s: Sheet = { sel: { options: can.filter((a) => a.type === 'milestone'), picks: [] }, view: () => milestoneSheet(table!.view, s.sel!, pass, remindOn) };
       return openSheet(s);
     }
     case 'trapianto':
-      return simple('有人要移栽你的植物', `<p>${playerName(v, p.from)}要用<b>${zh(p.own)}</b>（${kinds(p.own)}）换走你的<b>${zh(p.theirs)}</b>（${kinds(p.theirs)}）。</p>${legal.some((a) => a.type === 'respond' && a.with === 'protezione') ? `<p class="note">打出庇护：抵消移栽${v.ruleset.abilities.skills.protezione.gainCard ? `，并获得对方的这张牌（${zh(p.card)}）` : ''}。</p>` : ''}`, respondButtons(legal));
+      return simple('有人要移栽你的植物', `<p>${playerName(v, p.from)}要用<b>${zh(p.own)}</b>（${kinds(p.own)}）换走你的<b>${zh(p.theirs)}</b>（${kinds(p.theirs)}）。</p>${legal.some((a) => a.type === 'respond' && a.with === 'protezione') ? `<p class="note">打出庇护：抵消移栽${v.ruleset.abilities.skills.protezione.gainCard ? `，并获得对方的这张牌（${zh(p.card)}）` : v.ruleset.abilities.skills.protezione.drawCards ? '，再抽一张牌' : ''}。</p>` : ''}`, respondButtons(legal));
     case 'storm': {
       const ways = [...new Set(legal.flatMap((a) => (a.type === 'storm_pay' ? [a.discard.length] : [])))].sort((a, b) => b - a);
       const exempt = find((a) => a.type === 'respond').map((a) => button(a, ''))[0] ?? null;
@@ -329,11 +356,13 @@ function dock(): { prompt: string; buttons: Button[]; active: boolean } {
   }
   if (v.phase === 'commit') {
     if (me.ready) return { prompt: v.next ? '所有人都扣好了，准备亮牌' : me.placed.length ? `已扣好，等其他人。${thinking}` : `你没有手牌，跳过。${thinking}`, active: false, buttons: legal.map((a) => button(a, '撤回')) };
-    const free = freeSlots(v);
+    const free = morePlants(v);
+    const e = v.ruleset.events[v.currentEvent]!;
+    const note = remindOn && !tutorial() && eventReminder(e.effect, 'commit');
     return {
       active: true,
-      prompt: me.placed.length === 0 ? '扣牌：点一张手牌，横放种植，竖放用技能' : free > 0 ? `还可以再扣${free}张，或直接确认` : '确认后，所有人扣好之前仍可撤回',
-      buttons: [...(me.placed.length ? [{ label: '确认扣牌', act: 'ready', primary: true, disabled: !enabled((a) => a.type === 'ready') }] : []),
+      prompt: me.placed.length === 0 ? `扣牌：点一张手牌，横放种植，竖放用技能${note ? `。${note}` : ''}` : free > 0 ? (e.effect.type === 'extra_plant' ? `今天是${e.zh}，还可以再种一棵` : `还可以再种${free}棵`) : '确认后，所有人扣好之前仍可撤回',
+      buttons: [...(me.placed.length ? [{ label: '确认扣牌', act: 'ready', primary: free < 1, disabled: !enabled((a) => a.type === 'ready') }] : []),
         ...legal.flatMap((a) => (a.type === 'unplace' ? [button(a, `收回${v.ruleset.cards[a.card]!.zh}`)] : [])), ...ability],
     };
   }
@@ -363,18 +392,29 @@ function openCard(zone: string, id: CardId): void {
   } else if (v.phase === 'commit' && zone === 'hand' && !v.players[ME]!.ready) {
     const me = v.players[ME]!;
     const full = freeSlots(v) < 1;
-    const skill = skillText(v.ruleset, p.skill).zh;
     const skillTaken = me.placed.some((x) => x.use === 'skill');
     const noTarget = p.skill === 'trapianto' && !canTransplant(v.ruleset, v.players, ME);
-    const canSkill = p.skill !== 'protezione' && !noTarget && (!skillTaken || full);
+    // 第一张可种植或用技能，之后的只能种植；名额已满时是替换
+    const second = full ? me.placed.length > 1 && !skillTaken : me.placed.length > 0;
+    const canSkill = p.skill !== 'protezione' && !noTarget && !second;
     const t = tutorial();
     const locked = (use: 'plant' | 'skill'): boolean => !!t && !t.allows({ type: 'place', card: id, use });
     buttons.push({ label: USE.plant, act: `place|plant|${id}`, primary: true, disabled: locked('plant') }, { label: USE.skill, act: `place|skill|${id}`, primary: canSkill, disabled: !canSkill || locked('skill') });
-    note = p.skill === 'protezione' ? '庇护不能竖放。留在手里，有人移栽你的植物时才能打出。' : noTarget ? '现在没有可以移栽的植物，不能竖放。' : !canSkill ? '已经竖放了一张，多扣的须横放。' : `竖放后，亮牌时发动${skill}，这张牌弃掉。`;
+    note = p.skill === 'protezione' ? '庇护不能竖放。留在手里，有人移栽你的植物时才能打出。' : noTarget ? '现在没有可以移栽的植物，不能竖放。' : !canSkill ? '第二张只能种植。想用技能，先收回已扣下的牌，再把它作为第一张。' : skillCost(v, id);
     if (full) note += ` 会替换已扣下的${v.ruleset.cards[me.placed.at(-1)!.card!]!.zh}。`;
   }
   const where = { hand: '你的手牌', nursery: '苗圃', discard: '弃牌堆', other: '对方公开的牌' }[zone] ?? '';
   openSheet({ view: () => cardSheet(v, id, where, [...buttons, { label: '关闭', act: 'close' }], note, zone === 'hand' && hintsOn) });
+}
+
+/** 竖放的代价：这张弃掉，再种一棵又要用一张手牌。 */
+function skillCost(v: PlayerView, id: CardId): string {
+  const { skill } = v.ruleset.cards[id]!;
+  const name = skillText(v.ruleset, skill).zh;
+  const left = v.hand.length - 1;
+  const draw = v.players[ME]!.milestones.pioniere === 'ability' ? '也可以不种，改为抽一张牌。' : '';
+  if (left < 1) return `竖放后，亮牌时发动${name}，这张牌弃掉。你没有别的手牌，不能再种一棵。${draw && skill !== 'scambio' ? '可以抽一张牌。' : ''}`;
+  return `竖放后，亮牌时发动${name}，这张牌弃掉。${name}＋${skill === 'scambio' ? '' : '再'}种一棵，手牌剩${left - 1}张。${draw}`;
 }
 
 function openAbility(): void {
@@ -402,7 +442,7 @@ function render(): void {
   const main = app.querySelector('.table');
   const keep = [main?.scrollTop ?? 0, app.querySelector('.hand')?.scrollLeft ?? 0, app.querySelector('.hand')?.scrollTop ?? 0] as const;
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.act;
-  app.innerHTML = renderGame({ view: table.view, ...d, messages: table.messages.map((m) => m.text), speed: SPEEDS[speed]![0], tutor: sheet ? null : tip(), tutorial: !!tutorial(), hints: !hintsOn || tutorial() ? 'off' : hintsOpen ? 'open' : 'closed' });
+  app.innerHTML = renderGame({ view: table.view, ...d, messages: table.messages.map((m) => m.text), speed: SPEEDS[speed]![0], tutor: sheet ? null : tip(), tutorial: !!tutorial(), remind: remindOn, hints: !hintsOn || tutorial() ? 'off' : hintsOpen ? 'open' : 'closed' });
   if (main) app.querySelector('.table')!.scrollTop = keep[0];
   const hand = app.querySelector('.hand')!;
   hand.scrollLeft = keep[1];
@@ -454,7 +494,7 @@ function drawSheet(): void {
 function showTip(text: string): void {
   hideTip();
   const el = document.createElement('div');
-  el.className = 'tipbox';
+  el.className = dlg.open ? 'tipbox up' : 'tipbox'; // 弹层的按钮在底部，说明放上面
   el.setAttribute('role', 'status');
   el.textContent = text;
   (dlg.open ? dlg : document.body).append(el); // 弹层打开时，外面的内容会被遮住
@@ -498,13 +538,20 @@ for (const type of ['pointerup', 'pointercancel']) document.addEventListener(typ
 document.addEventListener('click', (ev) => {
   const tipped = hideTip();
   if (ev.target === dlg) return tipped ? undefined : dismiss();
+  // 卡牌和对手面板里的图标：照常打开，再弹出说明；选牌时只选牌
+  const mark = (ev.target as Element).closest<HTMLElement>('[data-tip]');
+  if (mark && /^(card|seat|look)\|/.test(mark.closest<HTMLElement>('[data-act]')?.dataset.act ?? '')) {
+    const [kind = '', id = ''] = mark.dataset.tip!.split('|');
+    setTimeout(() => showTip(tipText(createRuleset(), kind, id)));
+  }
   const el = (ev.target as Element).closest<HTMLElement>('[data-act]');
   if (!el || el.matches(':disabled')) return;
   const [cmd = '', a = '', b = ''] = el.dataset.act!.split('|');
   const v = table?.view;
   switch (cmd) {
     // 首页和菜单
-    case 'about': return openSheet({ view: () => ABOUT });
+    case 'versions': return openSheet({ view: () => ({ title: '更新记录', body: versionList(), buttons: [{ label: '关闭', act: 'close', primary: true }], wide: true }) });
+    case 'about': return openSheet({ view: () => ({ ...ABOUT, body: `${ABOUT.body}<p>版本 ${CURRENT.id}，提交号 ${BUILD}</p>` }) });
     case 'rules': return openRules();
     case 'print': printArea.innerHTML = rulebook(createRuleset()); return window.print();
     case 'toc': return document.getElementById(`rule-${a}`)?.scrollIntoView({ block: 'start' });
@@ -532,9 +579,10 @@ document.addEventListener('click', (ev) => {
     case 'home': return toStart();
     case 'close': return dismiss();
     case 'menu': return openSheet({ view: () => ({
-      title: '菜单', body: tutorial() ? '<p>退出后，下次可以接着看。</p>' : '<p>进度会自动保存，离开后可以继续。</p>',
-      buttons: [{ label: '继续玩', act: 'close', primary: true }, { label: '回到首页', act: 'home' }, ...(tutorial() ? [] : [{ label: `得分提示：${hintsOn ? '开' : '关'}`, act: 'hints-set' }]), { label: '规则书', act: 'rules' }, { label: '关于', act: 'about' }],
+      title: '菜单', body: tutorial() ? '<p>退出后，下次可以接着看。</p>' : `<p>进度会自动保存，离开后可以继续。</p><p class="where">版本 ${CURRENT.id}（${BUILD}）</p>`,
+      buttons: [{ label: '继续玩', act: 'close', primary: true }, { label: '回到首页', act: 'home' }, ...(tutorial() ? [] : [{ label: `得分提示：${hintsOn ? '开' : '关'}`, act: 'hints-set' }, { label: `操作提醒：${remindOn ? '开' : '关'}`, act: 'remind-set' }]), { label: '规则书', act: 'rules' }, { label: '关于', act: 'about' }],
     }) });
+    case 'remind-set': save('remind', (remindOn = !remindOn)); return drawSheet();
     case 'hints-set': save('hints', (hintsOn = !hintsOn)); return drawSheet();
     case 'hints': hintsOpen = !hintsOpen; return render();
     case 'speed': speed = (speed + 1) % SPEEDS.length; save('speed', speed); render(); return schedule();
@@ -579,7 +627,20 @@ document.addEventListener('click', (ev) => {
       return pick('与苗圃交换', two ? `${perkText(v.ruleset, 'acqua').zh}：可换一张或两张，换出和换入的张数要相同。` : '选一张手牌，再选一张苗圃中的植物。', list, '交换', [], [a]);
     }
     case 'ask-done': return act({ type: 'trade_done' });
-    case 'ready': return act({ type: 'ready' });
+    case 'ready': {
+      if (remindOn && a !== 'sure' && askMore(v)) {
+        return openSheet({ view: () => ({ title: '还可以再种一棵', body: '<p>你还可以多种一棵，确定不种吗？</p>', buttons: [{ label: '再种一棵', act: 'close', primary: true }, { label: '不种了', act: 'ready|sure' }] }) });
+      }
+      return act({ type: 'ready' });
+    }
+    case 'close-event':
+      closeSheet();
+      return update();
+    case 'skip-milestone': {
+      skipShown = v.round;
+      const skip = table.legal.find((x) => x.type === 'milestone_pass');
+      return skip && openSheet({ view: () => skipMilestoneSheet(table!.view, button(skip, '这轮不占')) });
+    }
     case 'place': {
       const me = v.players[ME]!;
       const place: Action = { type: 'place', card: b, use: a === 'skill' ? 'skill' : 'plant' };

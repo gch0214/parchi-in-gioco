@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
-import { applyAction, legalActions, newGame, redactEvent, SYSTEM, viewFor, waitingFor, type Action, type Attribute } from '../src/engine/index.ts';
-import { advance, allCards, kinds, opened, play, reveal, setup, type Step } from './helpers.ts';
+import { applyAction, createRuleset, legalActions, newGame, redactEvent, SYSTEM, viewFor, waitingFor, type Action, type Attribute } from '../src/engine/index.ts';
+import { advance, allCards, kinds, opened, play, reveal, setup, type Setup, type Step } from './helpers.ts';
 
 const three = ['cave', 'nord', 'stella'];
 const nursery = ['salice', 'cedro', 'acero'];
@@ -289,4 +289,37 @@ test('玩家视角不含隐藏信息', () => {
   for (const i of [1, 2, 3]) s = play(s, [i, legalActions(s, i).find((a): a is Action & { type: 'place' } => a.type === 'place')!], [i, { type: 'ready' }]).state;
   secret();
   expect(redactEvent({ type: 'drew', player: 1, card: 'olmo#1', visibleTo: [1] }, 0)).toEqual({ type: 'drew', player: 1 });
+});
+
+test('育苗、再生之后再种一棵：共种两棵，手牌共少两张；也可以不种', () => {
+  const run = (o: Setup, first: string, skill: Action) => play(reveal(setup(o), { 0: [`${first}:skill`] }).state, [0, skill]);
+  const cases: [Setup, string, Action][] = [
+    [{ hands: [['tiglio', 'olmo', 'cedro']], nursery: ['acero'] }, 'tiglio#1', { type: 'skill', skill: 'propagazione', take: 'acero#1' }],
+    [{ hands: [['ontano', 'olmo', 'cedro']], discard: ['acero'] }, 'ontano#1', { type: 'skill', skill: 'rigenerazione', take: 'acero#1' }],
+  ];
+  for (const [o, first, skill] of cases) {
+    const mid = run(o, first, skill).state;
+    expect(kinds(mid, 0)).toEqual(['plant', 'skip_plant']);
+    const two = play(mid, [0, { type: 'plant', card: 'olmo#1' }]).state;
+    expect([two.players[0]!.planted, two.players[0]!.hand]).toEqual([['acero#1', 'olmo#1'], ['cedro#1']]);
+    const one = play(mid, [0, { type: 'skip_plant' }]).state;
+    expect([one.players[0]!.planted.length, one.players[0]!.hand.length]).toEqual([1, 2]);
+    expect(allCards(two)).toHaveLength(57);
+  }
+});
+
+test('没有手牌时，技能照常结算，直接轮到下一位；技能失去目标时仍可再种', () => {
+  const alone = play(reveal(setup({ hands: [['tiglio']], nursery: ['acero'] }), { 0: ['tiglio#1:skill'] }).state, [0, { type: 'skill', skill: 'propagazione', take: 'acero#1' }]).state;
+  expect([alone.players[0]!.planted, alone.pending?.type === 'after_skill']).toEqual([['acero#1'], false]);
+  const lost = reveal(setup({ hands: [['ontano', 'olmo']] }), { 0: ['ontano#1:skill'] });
+  expect(lost.events).toContainEqual(expect.objectContaining({ type: 'skill_failed', reason: 'no_target' }));
+  expect(kinds(lost.state, 0)).toEqual(['plant', 'skip_plant']);
+});
+
+test('B 版庇护：移栽牌进弃牌堆，打出庇护者抽一张；C 版欧洲槭的技能改为移栽', () => {
+  const ruleset = createRuleset({ abilities: { skills: { protezione: { gainCard: false, drawCards: 1 } } }, plantSkills: { acero: 'trapianto' } });
+  const s = reveal(setup({ ruleset, hands: [['acero', 'olmo'], ['platano']], planted: [['farnia'], ['cedro'], []], deckTop: ['ginkgo'] }), { 0: ['acero#1:skill'] }).state;
+  const r = play(s, [0, { type: 'skill', skill: 'trapianto', own: 'farnia#1', target: 1, theirs: 'cedro#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }]).state;
+  expect([r.players[1]!.hand, r.discard.toSorted(), r.players[1]!.fresh]).toEqual([['ginkgo#1'], ['acero#1', 'platano#1'], []]);
+  expect(kinds(r, 0)).toEqual(['plant', 'skip_plant']); // 被抵消，仍可再种
 });

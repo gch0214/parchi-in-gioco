@@ -1,6 +1,6 @@
 import {
   applyAction, ATTRIBUTES, gameResult, legalActions, newGame, nextFloat, nextInt, seedToState, shuffled, SYSTEM, viewFor, waitingFor,
-  type Attribute, type CardId, type GameEvent, type GameState, type MilestoneChoice, type ParkId, type PlantId, type Ruleset, type RulesetOverrides, type SkillId,
+  type Action, type Attribute, type CardId, type GameEvent, type GameState, type MilestoneChoice, type ParkId, type PlantId, type Ruleset, type RulesetOverrides, type SkillId,
 } from '../src/engine/index.ts';
 import { chooseAction, takeTurns, type Style } from '../src/ai/index.ts';
 
@@ -19,6 +19,18 @@ export interface SimOptions {
   measureAbilities?: boolean;
   /** 让这座公园每局都在场，座位轮换（用于专属技能的开关对比）。 */
   park?: ParkId;
+  /** 各座位的里程碑打法；不写则由电脑自己决定。 */
+  plans?: readonly MilestonePlan[];
+}
+
+/** 只拿能力；只拿分；前半程拿能力、后半程拿分。能占就占。 */
+export type MilestonePlan = 'free' | 'ability' | 'points' | 'mix';
+
+function restrict(plan: MilestonePlan | undefined, legal: Action[], s: GameState): Action[] {
+  if (!plan || plan === 'free' || s.pending?.type !== 'milestone') return legal;
+  const want = plan === 'mix' ? (s.round <= s.ruleset.config.rounds / 2 ? 'ability' : 'points') : plan;
+  const ok = legal.filter((a) => a.type === 'milestone' && a.choice === want);
+  return ok.length ? ok : legal.filter((a) => a.type === 'milestone_pass');
 }
 
 export interface ChoiceStats { n: number; wins: number; score: number }
@@ -90,7 +102,7 @@ export function playGame(o: Omit<SimOptions, 'games'>, onEvents?: (e: GameEvent[
     const waiting = waitingFor(s);
     if (waiting.length === 0) return s;
     const actor = takeTurns(waiting, step);
-    const legal = legalActions(s, actor);
+    const legal = restrict(o.plans?.[actor], legalActions(s, actor), s);
     const measured = o.measureAbilities ? legal.filter((a) => a.type === 'milestone' && a.choice === 'ability') : [];
     if (measured.length > 0) {
       const a = measured[nextInt(rng, measured.length)]!;

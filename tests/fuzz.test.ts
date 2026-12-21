@@ -42,7 +42,7 @@ test.each([3, 4, 5, 6])('%i人：250局随机对局，牌数守恒、技能一�
 test('随机对局覆盖了所有动作，并发生过重洗和名额落空', () => {
   expect([...seen].sort()).toEqual([
     'open', 'discard', 'milestone_ability', 'milestone_points', 'milestone_pass', 'call', 'call_answer', 'call_choose', 'exchange', 'trade_done', 'skip_ability',
-    'place_plant', 'place_skill', 'unplace', 'ready', 'unready', 'order_events', 'propagazione', 'rigenerazione', 'trapianto', 'scambio', 'skip_skill', 'plant',
+    'place_plant', 'place_skill', 'unplace', 'ready', 'unready', 'order_events', 'propagazione', 'rigenerazione', 'trapianto', 'scambio', 'skip_skill', 'plant', 'skip_plant', 'skill_draw',
     'respond_pass', 'respond_protezione', 'respond_ability', 'storm_pay', 'event_bonus', 'advance',
     'ability_refresh_nursery', 'ability_draw_discard', 'ability_order_events', 'ability_swap_discard', 'ability_exchange', 'ability_discard_extra_plant',
   ].sort());

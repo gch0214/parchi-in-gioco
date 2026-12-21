@@ -1,7 +1,8 @@
 import {
   activePerk, countAttribute, nextFloat, nextInt, qualified, scoreOf, slotsLeft, type Action, type Attribute, type CardId, type PlayerId, type PlayerView, type RngHolder, type SkillId,
 } from '../engine/index.ts';
-import { abilityValue, blockChance, makeContext, plantedValue, positionValue, valuesAdding, waitValue, type Context, type Weights } from './evaluate.ts';
+import { combinations } from '../engine/legal.ts';
+import { abilityValue, afterTransplant, blockChance, drawGain, makeContext, plantedValue, positionValue, samples, valuesAdding, waitValue, type Context, type Weights } from './evaluate.ts';
 
 /**
  * full（均衡型，即“普通”）：综合所有得分来源、剩余轮数和手牌价值，始终选自己认为最好的。
@@ -107,7 +108,7 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       const rest = without(hand, a.card);
       if (a.use === 'plant') return finish(ctx, [...planted, a.card], rest, slots - 1);
       // 亮牌后局面会变，竖放要比横放有把握才划算
-      return plannedSkill(ctx, a.card, planted, rest) - 0.15;
+      return plannedSkill(ctx, a.card, planted, rest, slots - 1) - 0.15;
     }
     case 'ready':
       return positionValue(ctx, planted, hand);
@@ -119,6 +120,10 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       return positionValue(ctx, planted, hand);
     case 'plant':
       return positionValue(ctx, [...planted, a.card], without(hand, a.card));
+    case 'skip_plant':
+      return positionValue(ctx, planted, hand);
+    case 'skill_draw':
+      return positionValue(ctx, planted, hand) + drawGain(ctx, planted, hand);
     case 'milestone': {
       const c = view.ruleset.config;
       const value = a.choice === 'points' ? c.milestone_points : ctx.weights.ability * abilityValue(ctx, a.attribute);
@@ -152,7 +157,7 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       const p = view.pending!;
       if (a.with === 'pass') return positionValue(ctx, p.type === 'trapianto' ? [...without(planted, p.theirs), p.own] : planted, hand);
       return a.with === 'protezione'
-        ? positionValue(ctx, planted, [...without(hand, a.card), ...(p.type === 'trapianto' && view.ruleset.abilities.skills.protezione.gainCard ? [p.card] : [])]) + skillBonus(ctx, planted)
+        ? shielded(ctx, planted, without(hand, a.card), p.type === 'trapianto' ? p.card : null)
         : positionValue(ctx, planted, hand) - reserve;
     }
     case 'discard':
@@ -160,7 +165,7 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
     case 'storm_pay': {
       const e = view.ruleset.events[view.currentEvent]!.effect;
       const costs = e.type === 'storm' ? e.costs - a.discard.length : 0;
-      return positionValue(ctx, planted, without(hand, ...a.discard)) - Math.min(costs, me.eventPoints);
+      return positionValue(ctx, planted, without(hand, ...a.discard)) - costs;
     }
     case 'event_bonus':
       return a.use ? 1 : 0; // 每次事件得分相同，等待没有好处
@@ -174,54 +179,81 @@ function unclaimed(ctx: Context): number {
   return new Set(qualified(rs, players[me]!).map((q) => q.attribute).filter((a) => slotsLeft(rs, players, a) > 0)).size;
 }
 
-/** 先锋能力：发动技能后多抽的牌值多少。 */
-function skillBonus(ctx: Context, planted: readonly CardId[]): number {
-  const { ruleset: rs, players, me } = ctx.view;
-  const perk = activePerk(rs, { planted, milestones: players[me]!.milestones }, 'draw_after_skill');
-  return perk ? perk.cards * (0.5 + (ctx.turnsAfter > 0 ? 0.2 : 0)) : 0;
+/** 打出庇护之后：按规则得到对方的移栽牌，或抽牌。 */
+function shielded(ctx: Context, planted: readonly CardId[], hand: readonly CardId[], card: CardId | null): number {
+  const { gainCard, drawCards = 0 } = ctx.view.ruleset.abilities.skills.protezione;
+  if (gainCard && card) return positionValue(ctx, planted, [...hand, card]);
+  return positionValue(ctx, planted, hand) + (drawCards > 0 ? drawCards * drawGain(ctx, planted, hand) : 0);
 }
 
-/** 结算一次技能后的估值；hand 不含发动用的那张。 */
+/** 用完技能之后：不种、再种一张最好的手牌，或（先锋能力）抽一张牌，取最好的。少一张手牌的代价已含在手牌价值里。 */
+function followUp(ctx: Context, planted: readonly CardId[], hand: readonly CardId[]): number {
+  const stay = positionValue(ctx, planted, hand);
+  const draw = skillDraws(ctx, planted) > 0 ? stay + drawGain(ctx, planted, hand) : stay;
+  return hand.length > 0 ? Math.max(draw, finish(ctx, planted, hand, 1)) : draw;
+}
+
+function skillDraws(ctx: Context, planted: readonly CardId[]): number {
+  const { ruleset: rs, players, me } = ctx.view;
+  return activePerk(rs, { planted, milestones: players[me]!.milestones }, 'draw_after_skill')?.cards ?? 0;
+}
+
+/** 结算一次技能后的估值，含之后可再种的一棵；hand 不含发动用的那张。 */
 function skillValue(ctx: Context, a: Of<'skill'>, planted: readonly CardId[], hand: readonly CardId[]): number {
   const { view } = ctx;
   switch (a.skill) {
     case 'propagazione':
-    case 'rigenerazione': {
-      const after = [...planted, a.take];
-      return positionValue(ctx, after, hand) + skillBonus(ctx, after);
+    case 'rigenerazione':
+      return followUp(ctx, [...planted, a.take], hand);
+    case 'scambio': {
+      const h = [...without(hand, ...a.give), ...a.take];
+      const plant = finish(ctx, planted, h, 1);
+      return skillDraws(ctx, planted) > 0 ? Math.max(plant, positionValue(ctx, planted, h) + drawGain(ctx, planted, h)) : plant;
     }
-    case 'scambio':
-      return finish(ctx, planted, [...without(hand, ...a.give), ...a.take], 1) + skillBonus(ctx, planted);
     case 'trapianto': {
       const other = view.players[a.target]!;
-      const mine = positionValue(ctx, [...without(planted, a.own), a.theirs], hand);
-      const harm = plantedValue(ctx, other.park, other.planted, false)
+      const after = afterTransplant(ctx, a.target, a.theirs, a.own);
+      const mine = followUp(after.ctx, [...without(planted, a.own), a.theirs], hand);
+      const harm = after.harm + plantedValue(ctx, other.park, other.planted, false)
         - plantedValue(ctx, other.park, [...without(other.planted, a.theirs), a.own], false);
-      // 被庇护挡下时，对方还会得到这张移栽牌
       const blocked = blockChance(ctx, a.target);
-      const gift = view.ruleset.abilities.skills.protezione.gainCard ? 0.6 / (view.players.length - 1) : 0;
-      return (1 - blocked) * (mine + harm / (view.players.length - 1)) + blocked * (positionValue(ctx, planted, hand) - gift) + skillBonus(ctx, planted);
+      return (1 - blocked) * (mine + harm / (view.players.length - 1)) + blocked * followUp(ctx, planted, hand);
     }
   }
 }
 
-/** 扣牌时预估：按眼前能选的最好目标算。 */
-function plannedSkill(ctx: Context, card: CardId, planted: readonly CardId[], hand: readonly CardId[]): number {
+/** 移栽的候选很多：先粗略排序，只细算最好的几个。 */
+function shortlist(ctx: Context, planted: readonly CardId[]): Of<'skill'>[] {
   const { view } = ctx;
-  const { ruleset: rs } = view;
-  const skill: SkillId = rs.cards[card]!.skill;
+  const all = view.players.flatMap((o, target) => (target === view.me || activePerk(view.ruleset, o, 'shelter') ? []
+    : view.players[view.me]!.planted.flatMap((own) => o.planted.map((theirs) => {
+      const after = afterTransplant(ctx, target, theirs, own);
+      const gain = plantedValue(after.ctx, view.players[view.me]!.park, [...without(planted, own), theirs])
+        + (after.harm + plantedValue(ctx, o.park, o.planted, false) - plantedValue(ctx, o.park, [...without(o.planted, theirs), own], false)) / (view.players.length - 1);
+      const base = plantedValue(ctx, view.players[view.me]!.park, planted);
+      return { a: { type: 'skill' as const, skill: 'trapianto' as const, own, target, theirs }, v: (1 - blockChance(ctx, target)) * (gain - base) };
+    }))));
+  return all.sort((x, y) => y.v - x.v).slice(0, 4).map((x) => x.a);
+}
+
+/** 扣牌时预估：先种下同时横放的 others 张，再按眼前能选的最好目标发动技能。 */
+function plannedSkill(ctx: Context, card: CardId, before: readonly CardId[], held: readonly CardId[], others: number): number {
+  const { view } = ctx;
+  const [planted, hand] = plantBest(ctx, before, held, others);
+  const skill: SkillId = view.ruleset.cards[card]!.skill;
   const targets = ((): Of<'skill'>[] => {
     switch (skill) {
       case 'propagazione': return view.nursery.map((take) => ({ type: 'skill', skill, take }));
       case 'rigenerazione': return view.discard.map((take) => ({ type: 'skill', skill, take }));
-      case 'trapianto':
-        return view.players.flatMap((o, target) => (target === view.me || activePerk(rs, o, 'shelter') ? []
-          : view.players[view.me]!.planted.flatMap((own) => o.planted.map((theirs) => ({ type: 'skill' as const, skill, own, target, theirs })))));
+      case 'trapianto': return shortlist(ctx, planted);
       case 'scambio': {
         if (hand.length === 0) return [];
         const out: Of<'skill'>[] = [{ type: 'skill', skill, give: [], take: [] }];
-        // 只看换一张的情形：换两张的机会更多，但亮牌前苗圃也会变
-        for (const g of hand) for (const t of view.nursery) out.push({ type: 'skill', skill, give: [g], take: [t] });
+        const most = view.ruleset.abilities.skills.scambio.maxCards ?? 0;
+        for (let k = 1; k <= most; k++) {
+          const takes = combinations(view.nursery, k);
+          for (const give of combinations(hand, k)) for (const take of takes) out.push({ type: 'skill', skill, give, take });
+        }
         return out;
       }
       case 'protezione': return [];
@@ -230,8 +262,8 @@ function plannedSkill(ctx: Context, card: CardId, planted: readonly CardId[], ha
   return Math.max(positionValue(ctx, planted, hand), ...targets.map((t) => skillValue(ctx, t, planted, hand)));
 }
 
-/** 假设用完剩余的种植次数（每次种最好的一张），再估值。 */
-function finish(ctx: Context, planted: readonly CardId[], hand: readonly CardId[], slots: number): number {
+/** 种下最好的 slots 张，返回种下后的公园和手牌。 */
+function plantBest(ctx: Context, planted: readonly CardId[], hand: readonly CardId[], slots: number): [readonly CardId[], readonly CardId[]] {
   let p = planted;
   let h = hand;
   for (let i = 0; i < slots && h.length > 0; i++) {
@@ -243,7 +275,12 @@ function finish(ctx: Context, planted: readonly CardId[], hand: readonly CardId[
     p = [...p, best];
     h = without(h, best);
   }
-  return positionValue(ctx, p, h);
+  return [p, h];
+}
+
+/** 假设用完剩余的种植次数（每次种最好的一张），再估值。 */
+function finish(ctx: Context, planted: readonly CardId[], hand: readonly CardId[], slots: number): number {
+  return positionValue(ctx, ...plantBest(ctx, planted, hand, slots));
 }
 
 /** 从公开信息看，某张牌对某位玩家的吸引力。 */
@@ -256,11 +293,6 @@ function appeal(ctx: Context, player: number, card: CardId): number {
     ctx.appeals.set(key, v);
   }
   return v;
-}
-
-/** 每种植物各一张，代表未知的牌。 */
-function samples(view: PlayerView): CardId[] {
-  return Object.values(view.ruleset.plants).map((p) => `${p.id}#1`);
 }
 
 function unlockBonus(ctx: Context): number {

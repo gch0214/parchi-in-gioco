@@ -19,6 +19,7 @@ const HELP = `用法：node sim/balance.ts <步骤> [选项]
   logs      第一步：输出 --games 局均衡型对局的完整日志（人数依次取 --players）
   styles    第二步：四种电脑玩家对比（4人局）
   overall   第三、四步：整体平衡与逐项统计
+  abc       移栽 A、B、C 三版对比（docs/spec-v0.6.md）
   toggles   第四步：开关对比，同一种子每次只关一项
 选项：--players 3,4,5,6  --games N  --seed 1  --workers N  --override '<JSON>'  --only 关键字（toggles 只跑部分项目）  --json 文件（另存原始统计）`;
 
@@ -107,6 +108,9 @@ async function main(): Promise<void> {
         raw[n] = s;
         console.log(overall(rs, s, n, `${n}人局  ${games}局  种子${v.seed}`));
       }
+      break;
+    case 'abc':
+      for (const n of players) await compare(rs, run, raw, n, games, v.seed);
       break;
     case 'toggles':
       for (const n of players) await toggles(rs, run, raw, n, overrides, v.only, games, v.seed);
@@ -199,6 +203,53 @@ function overall(rs: Ruleset, s: Study, n: number, title: string): string {
 
   out.push('\n**交易**\n', head('轮次', ...idx.map(String), '合计'), row('每局喊价', ...idx.map((i) => (s.calls[i]! / g).toFixed(2)), (sum(s.calls) / g).toFixed(2)), row('成交率', ...idx.map((i) => pct(s.deals[i]! / s.calls[i]!)), pct(sum(s.deals) / sum(s.calls))), '');
   return out.join('\n');
+}
+
+// ---------- 移栽 A、B、C ----------
+
+const draws = { abilities: { skills: { protezione: { gainCard: false, drawCards: 1 } } } } satisfies RulesetOverrides;
+const VARIANTS: Record<string, RulesetOverrides> = { A: {}, B: draws, C: { ...draws, plantSkills: { acero: 'trapianto' } } };
+
+async function compare(rs: Ruleset, run: (job: { overrides: RulesetOverrides; players: number }) => Promise<Study>, raw: Record<string, unknown>, n: number, games: number, seed: string): Promise<void> {
+  const all: Study[] = [];
+  for (const [k, overrides] of Object.entries(VARIANTS)) all.push((raw[`${n}:${k}`] = await run({ overrides, players: n })) as Study);
+  const line = (name: string, f: (s: Study) => string): string => row(name, ...all.map(f));
+  const table3 = (first: string): string => head(first, ...Object.keys(VARIANTS));
+  const seats = games * n;
+  const rate = (r: { n: number; wins: number }): string => `${pct(r.wins / r.n)}（${((r.wins / r.n) * n).toFixed(2)}）`;
+  const idx = Array.from({ length: rs.config.rounds }, (_, i) => i + 1);
+  const t = (s: Study): Study['trapianto'] => s.trapianto;
+  const out = [`### 移栽 A、B、C  ${n}人局  每版${games}局  种子${seed}\n`, `括号内为相对平均胜率（${pct(1 / n)}）的倍数。\n`, table3('移栽'),
+    line('每局发动', (s) => (t(s).declared / games).toFixed(2)),
+    line('被抵消', (s) => pct((t(s).byProtezione + t(s).byCave) / t(s).declared)),
+    line('　其中被庇护 / Cave', (s) => `${pct(t(s).byProtezione / t(s).declared)} / ${pct(t(s).byCave / t(s).declared)}`),
+    line('使用者胜率', (s) => rate(t(s).users)), line('被移栽者胜率', (s) => rate(t(s).hit)), line('被瞄准者胜率（含抵消）', (s) => rate(t(s).targets)),
+    line('庇护每局打出', (s) => (s.shield.played / games).toFixed(2)),
+    '\n' + table3('公园（相对平均）'),
+    ...Object.keys(rs.parks).map((p) => line(rs.parks[p]!.name, (s) => { const x = (s.parks[p]!.wins / s.parks[p]!.n) * n; return x.toFixed(2) + (x < 0.8 ? ' ↓' : x > 1.2 ? ' ↑' : ''); })),
+    '\n' + table3('技能与手牌'),
+    ...SKILL_IDS.filter((k) => k !== 'protezione').map((k) => line(`${SKILL[k]}：每人每局`, (s) => (s.skills[k]!.used / seats).toFixed(2))),
+    line('四种合计：每人每局', (s) => (sum(SKILL_IDS.filter((k) => k !== 'protezione').map((k) => s.skills[k]!.used)) / seats).toFixed(2)),
+    line('竖放占全部扣牌', (s) => pct(s.placed.skill / s.placed.all)),
+    line('用完技能后又种一棵（无先锋）', (s) => pct(s.after.plain.plant / sum(Object.values(s.after.plain)))),
+    line('先锋：再种 / 抽牌 / 都不要', (s) => (['plant', 'draw', 'skip'] as const).map((k) => pct(s.after.perk[k] / sum(Object.values(s.after.perk)))).join(' / ')),
+    line('先锋能力：可选时被选', (s) => pct(sum(s.milestones.pioniere!.ability.map((x) => x.n)) / s.milestones.pioniere!.offered)),
+    line('人均种植：无先锋能力', (s) => (s.grown.plain.trees / s.grown.plain.n).toFixed(2)),
+    line('人均种植：有先锋能力', (s) => (s.grown.perk.trees / s.grown.perk.n).toFixed(2)),
+    line('扣牌前平均手牌，第1–6轮', (s) => idx.map((i) => (s.hands[i]!.sum / s.hands[i]!.n).toFixed(1)).join(' / ')),
+    line('只剩1张手牌，第1–6轮', (s) => idx.map((i) => (100 * s.hands[i]!.one / s.hands[i]!.n).toFixed(0)).join(' / ') + '%'),
+    line('有人抽不到牌的对局', (s) => pct(s.noDraw.games / games)),
+    line('拿能力占全部占领', (s) => { const c = (k: 'ability' | 'points'): number => sum(ATTRIBUTES.flatMap((a) => s.milestones[a]![k].map((x) => x.n))); return pct(c('ability') / (c('ability') + c('points'))); }),
+    line('平均总分', (s) => (s.score.total / seats).toFixed(1)),
+    '\n' + table3('喊价'),
+    line('每局喊价', (s) => (sum(s.calls) / games).toFixed(2)), line('成交', (s) => pct(sum(s.deals) / sum(s.calls))),
+    ...([['none', '没有人有这种属性'], ['capped', '有牌的人成交次数已满'], ['unwilling', '有人能换但不愿意'], ['rejected', '喊价者全部拒绝']] as const).map(([k, zh]) => line(zh, (s) => pct(s.failed[k] / sum(s.calls)))),
+    '', ...all.flatMap((s, i) => [
+      `**${Object.keys(VARIANTS)[i]} 版：城市造林日当轮种下的棵数**（占比，括号内为相对平均胜率）\n`, head('出现轮次', '0棵', '1棵', '2棵', '3棵及以上'),
+      ...[...idx, 0].map((r) => { const f = r ? s.forest[r]! : s.forest.reduce((a, b) => a.map((x, j) => ({ n: x.n + b[j]!.n, wins: x.wins + b[j]!.wins }))); const k = sum(f.map((x) => x.n)); return row(r || '合计', ...f.map((x) => (x.n ? `${pct(x.n / k)}（${((x.wins / x.n) * n).toFixed(2)}）` : '—'))); }),
+      `\n**${Object.keys(VARIANTS)[i]} 版：暴风雨付法**\n`, head('轮次', '弃2张', '弃1张并扣1分', '扣2分', 'Cave 免除'),
+      ...idx.map((r) => { const w = s.storm.round[r]!; return row(r, ...[2, 1, 0, 3].map((j) => pct(w[j]! / sum(w)))); }), ''])];
+  console.log(out.join('\n'));
 }
 
 // ---------- 开关对比 ----------

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { applyAction, legalActions, SYSTEM, viewFor, waitingFor, type GameState } from '../src/engine/index.ts';
+import { applyAction, legalActions, scoreOf, SYSTEM, viewFor, waitingFor, type GameState } from '../src/engine/index.ts';
 import { advance, allCards, kinds, play, resolve, reveal, setup } from './helpers.ts';
 
 const points = (s: GameState) => s.players.map((p) => p.eventPoints);
@@ -34,7 +34,7 @@ test('暴风雨：手牌0、1、2张及以上，分别有1、2、3种付法；�
   expect(all).toEqual([[0], [0, 1], [0, 1, 2], [0, 1, 2]]);
 });
 
-test('暴风雨：秘密选择，选完一起执行；扣分最多扣到0', () => {
+test('暴风雨：秘密选择，选完一起执行；事件积分可以为负', () => {
   const s = resolve(setup({ parks, event: 'temporale', hands: [['farnia', 'olmo'], ['tiglio'], ['acero', 'cedro', 'salice']] })).state;
   [5, 1, 3].forEach((n, i) => (s.players[i]!.eventPoints = n));
   const one = play(s, [0, { type: 'storm_pay', discard: ['farnia#1'] }]);
@@ -42,10 +42,18 @@ test('暴风雨：秘密选择，选完一起执行；扣分最多扣到0', () =
   expect(viewFor(one.state, 1).pending).toMatchObject({ chosen: [null, null, null] });
   expect(viewFor(one.state, 0).pending).toMatchObject({ chosen: [{ discard: ['farnia#1'] }, null, null] });
   const end = play(one.state, [1, { type: 'storm_pay', discard: [] }], [2, { type: 'storm_pay', discard: ['acero#1', 'salice#1'] }]);
-  expect([points(end.state), end.state.players.map((p) => p.hand.length)]).toEqual([[4, 0, 3], [1, 1, 1]]);
-  expect(end.events).toContainEqual({ type: 'storm_paid', player: 1, cards: [], points: 2, lost: 1 });
+  expect([points(end.state), end.state.players.map((p) => p.hand.length)]).toEqual([[4, -1, 3], [1, 1, 1]]);
+  expect(end.events).toContainEqual({ type: 'storm_paid', player: 1, cards: [], points: 2 });
   expect(end.state.discard.toSorted()).toEqual(['acero#1', 'farnia#1', 'salice#1']);
   expect(advance(end.state).state.round).toBe(2);
+});
+
+test('0分时选扣2分，得到－2分，总分也可以为负', () => {
+  const s = resolve(setup({ parks, event: 'temporale', planted: [['olmo'], [], []], hands: [['farnia', 'olmo'], [], []] })).state;
+  const end = play(s, [0, { type: 'storm_pay', discard: [] }]).state;
+  const done = play(end, [1, { type: 'storm_pay', discard: [] }], [2, { type: 'storm_pay', discard: [] }]).state;
+  expect(points(done)).toEqual([-2, -2, -2]);
+  expect(scoreOf(done.ruleset, done.players[1]!, 0)).toMatchObject({ events: -2, total: -2 });
 });
 
 test('Cave 技能免除暴风雨的全部代价，整局一次', () => {

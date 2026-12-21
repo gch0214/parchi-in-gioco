@@ -19,6 +19,7 @@ export function waitingFor(s: GameState): PlayerId[] {
         return [p.from];
       case 'after_trade':
       case 'must_plant':
+      case 'after_skill':
       case 'order_events':
       case 'skill':
         return [p.player];
@@ -159,6 +160,11 @@ function commitActions(s: GameState, player: PlayerId): Action[] {
   return out;
 }
 
+/** 此刻可以种下的手牌：本轮用庇护得到的除外。 */
+export function plantable(me: PlayerState): CardId[] {
+  return me.hand.filter((c) => !me.fresh.includes(c));
+}
+
 /** 够格且还有名额的里程碑。 */
 export function milestoneOptions(s: GameState, player: PlayerId): Extract<Action, { type: 'milestone' }>[] {
   return qualified(s.ruleset, s.players[player]!)
@@ -183,7 +189,7 @@ function skillActions(s: GameState, player: PlayerId): Action[] {
     case 'scambio':
       // “最多两张”：可以一张都不换，直接种植
       return swaps(me.hand, s.nursery, s.ruleset.abilities.skills.scambio.maxCards ?? 0, 0)
-        .filter((x) => x.take.length > 0 || me.hand.some((c) => !me.fresh.includes(c)))
+        .filter((x) => x.take.length > 0 || plantable(me).length > 0)
         .map((x) => ({ type: 'skill', skill: 'scambio', ...x }));
     case 'protezione':
       return [];
@@ -228,7 +234,12 @@ function pendingActions(s: GameState, player: PlayerId): Action[] {
       return options.length ? [...options, { type: 'skip_skill' }] : [];
     }
     case 'must_plant':
-      return me.hand.filter((c) => !me.fresh.includes(c)).map((card) => ({ type: 'plant', card }));
+    case 'after_skill': {
+      const out: Action[] = plantable(me).map((card) => ({ type: 'plant', card }));
+      if (p.draw > 0) out.push({ type: 'skill_draw' });
+      if (p.type === 'after_skill') out.push({ type: 'skip_plant' });
+      return out;
+    }
     case 'trapianto':
       return [{ type: 'respond', with: 'pass' }, ...blockActions(s, player)];
     case 'milestone':

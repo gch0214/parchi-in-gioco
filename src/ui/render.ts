@@ -5,9 +5,9 @@ import {
 } from '../engine/index.ts';
 import { goalsDone, hints } from './hints.ts';
 import { icon, SHIELD } from './icons.ts';
-import { chip, tipChip } from './rulebook.ts';
+import { cardChip, tipChip } from './rulebook.ts';
 import { TUTORIAL_STEPS } from './tutorial.ts';
-import { ATTR, effectText, shortName, skillText, STATUS, USE } from './text.ts';
+import { ATTR, effectText, eventReminder, shortName, skillText, STATUS, USE } from './text.ts';
 
 export interface Button { label: string; act: string; primary?: boolean; disabled?: boolean }
 export interface TutorTip { step: number; title: string; text: string; next: boolean }
@@ -24,6 +24,8 @@ export interface Screen {
   tutorial: boolean;
   /** 得分提示区：off 为在设置中关闭。 */
   hints: 'open' | 'closed' | 'off';
+  /** 事件影响某一步时，在旁边提醒。 */
+  remind: boolean;
 }
 
 export function button(b: Button): string {
@@ -39,13 +41,13 @@ export function card(v: PlayerView, id: CardId, act: string, state: { picked?: b
   const p = v.ruleset.cards[id]!;
   const goals = v.ruleset.parks[v.players[v.me]!.park]!.goals;
   return `<button class="card${state.picked ? ' picked' : ''}" data-act="${act}" data-card="${id}" ${state.disabled ? 'disabled' : ''} ${state.picked === undefined ? '' : `aria-pressed="${state.picked}"`}>
-    <b>${p.zh}</b><span class="it">${p.it}</span><span class="chips">${p.attributes.map((a) => chip(a, '', goals.includes(a))).join('')}</span><span class="skill">${skillText(v.ruleset, p.skill).zh}</span></button>`;
+    <b>${p.zh}</b><span class="it">${p.it}</span><span class="chips">${p.attributes.map((a) => cardChip(a, goals.includes(a))).join('')}</span><span class="skill" data-tip="skill|${p.skill}">${skillText(v.ruleset, p.skill).zh}</span></button>`;
 }
 
 /** 已种植的牌：名称和两个属性图标。 */
 function mini(v: PlayerView, id: CardId, owner: PlayerId, clickable: boolean): string {
   const p = v.ruleset.cards[id]!;
-  const inner = `<b>${p.zh}</b><span class="icons">${p.attributes.map((a) => `<i class="a-${a}">${icon(a)}</i>`).join('')}</span>`;
+  const inner = `<b>${p.zh}</b><span class="icons">${p.attributes.map((a) => `<i class="a-${a}" data-tip="attr|${a}">${icon(a)}</i>`).join('')}</span>`;
   return clickable ? `<button class="mini" data-act="look|${id}|${owner}" aria-label="${p.zh}，${p.attributes.map((a) => ATTR[a].zh).join('、')}">${inner}</button>` : `<span class="mini">${inner}</span>`;
 }
 
@@ -65,8 +67,10 @@ export function states(v: PlayerView, id: PlayerId, labels: boolean): string {
     const st = milestoneStatus(v.ruleset, p, a);
     const n = countAttribute(v.ruleset, p.planted, a);
     const goal = goals.includes(a);
-    const label = `${ATTR[a].zh}${n}个，${STATUS[st]}${goal ? '，公园目标' : ''}`;
-    return `<${labels ? `button type="button" data-act="tip|attr|${a}"` : 'span role="img"'} class="st a-${a} st-${st}" aria-label="${label}">${icon(a)}${labels ? `<span>${ATTR[a].zh}</span>` : ''}<b>${n}</b>${goal ? '<em>★</em>' : ''}${labels ? `<small>${STATUS[st]}</small>` : mark[st] ? `<small>${mark[st]}</small>` : ''}</${labels ? 'button' : 'span'}>`;
+    const full = st === 'none' && v.round > 0 && slotsLeft(v.ruleset, v.players, a) < 1;
+    const status = full ? '名额已满' : STATUS[st];
+    const label = `${ATTR[a].zh}${n}个，${status}${goal ? '，公园目标' : ''}`;
+    return `<${labels ? `button type="button" data-act="tip|attr|${a}"` : `span role="img" data-tip="attr|${a}"`} class="st a-${a} st-${st}${full ? ' st-full' : ''}" aria-label="${label}">${icon(a)}${labels ? `<span>${ATTR[a].zh}</span>` : ''}<b>${n}</b>${goal ? '<em>★</em>' : ''}${labels ? `<small>${status}</small>` : full ? '<small>满</small>' : mark[st] ? `<small>${mark[st]}</small>` : ''}</${labels ? 'button' : 'span'}>`;
   }).join('')}</span>`;
 }
 
@@ -86,7 +90,7 @@ function seat(v: PlayerView, id: PlayerId): string {
   const info = v.ruleset.parks[p.park]!;
   const s = scoreOf(v.ruleset, p, p.handCount);
   return `<button class="seat s${id}${v.waiting.includes(id) ? ' acting' : ''}" data-act="seat|${id}" aria-label="查看${info.name}">
-    <span class="who"><b>${info.name}${activePerk(v.ruleset, p, 'shelter') ? SHIELD : ''}</b><strong>${s.total}<small>分</small></strong></span>
+    <span class="who"><b>${info.name}${activePerk(v.ruleset, p, 'shelter') ? `<span data-tip="shield|">${SHIELD}</span>` : ''}</b><strong>${s.total}<small>分</small></strong></span>
     ${states(v, id, false)}
     <span class="meta"><span>手牌${p.handCount}${p.abilityUsed ? ' · 技能已用' : ''}</span>${flags(v, id)}${placed(v, id)}</span>
     <span class="planted">${p.planted.map((c) => mini(v, c, id, false)).join('')}</span></button>`;
@@ -132,6 +136,21 @@ function board(v: PlayerView): string {
   }).join('')}</button>`;
 }
 
+/** 能扣不止一张时（城市造林日等），画出空位；否则只列出已扣下的牌。 */
+function slots(v: PlayerView): string {
+  const p = v.players[v.me]!;
+  const total = 1 + p.extraPlants;
+  if (v.phase !== 'commit' || total < 2) return placed(v, v.me);
+  return `<ol class="slots">${Array.from({ length: total }, (_, i) => {
+    const x = p.placed[i];
+    const no = `<b>${i + 1}/${total}</b>`;
+    if (x) return `<li class="done">${no}<i class="back ${x.use === 'plant' ? 'h' : 'v'}"></i><span>${v.ruleset.cards[x.card!]!.zh}<small>${USE[x.use]}</small></span></li>`;
+    // 后面的空位手里已经没有牌可放
+    if (i - p.placed.length >= v.hand.length) return `<li class="none">${no}<span>${i ? '手牌不足，本轮只能打出一张' : '没有手牌'}</span></li>`;
+    return `<li class="${i ? 'hot' : ''}">${no}<span>${i ? '再种一棵：只能种植' : '种植或使用技能'}</span></li>`;
+  }).join('')}</ol>`;
+}
+
 const STEPS = [['trade', '交易'], ['commit', '扣牌'], ['reveal', '亮牌'], ['milestone', '里程碑'], ['event', '事件']] as const;
 
 export function renderGame(s: Screen): string {
@@ -147,13 +166,13 @@ export function renderGame(s: Screen): string {
     <button class="ticker" data-act="log" aria-label="对局记录"><span>${s.messages.at(-1) ?? ''}</span></button>
     <section class="event">${e ? `<h2>${e.zh} <span>${e.it}</span></h2><p>${effectText(e.effect)}</p>${v.knownEvents.length ? `<p class="known">你知道接下来是：${v.knownEvents.map((x) => v.ruleset.events[x]!.zh).join('，然后')}</p>` : ''}` : '<h2>开局种植</h2><p>每人选1张手牌种下，同时亮出</p>'}</section>
     <div class="seats">${Array.from({ length: n - 1 }, (_, i) => seat(v, i + 1)).join('')}</div>
-    <section class="nursery"><h3>苗圃 <small>牌堆${v.deckCount} · <button class="link" data-act="discards">弃牌堆${v.discard.length}</button></small></h3><div class="row">${v.nursery.map((c) => card(v, c, `card|nursery|${c}`)).join('') || '<span class="empty">开局后翻开</span>'}</div></section>
+    <section class="nursery"><h3>苗圃 ${s.remind && eventReminder(e?.effect, 'nursery') ? `<span class="tag warn">${eventReminder(e?.effect, 'nursery')}</span>` : ''}<small>牌堆${v.deckCount} · <button class="link" data-act="discards">弃牌堆${v.discard.length}</button></small></h3><div class="row">${v.nursery.map((c) => card(v, c, `card|nursery|${c}`)).join('') || '<span class="empty">开局后翻开</span>'}</div></section>
     ${board(v)}
     <div class="log" aria-hidden="true"><ul>${s.messages.slice(-30).reverse().map((m) => `<li>${m}</li>`).join('')}</ul></div>
     ${own(v, s.hints)}
   </main>
   <footer class="dock${s.active ? ' active' : ''}">
-    <div class="bar">${s.tutor ? tutorBar(s.tutor) : `<p class="prompt" role="status">${s.prompt}</p>`}${placed(v, v.me)}<div class="btns">${s.buttons.map(button).join('')}</div></div>
+    <div class="bar">${s.tutor ? tutorBar(s.tutor) : `<p class="prompt" role="status">${s.prompt}</p>`}${slots(v)}<div class="btns">${s.buttons.map(button).join('')}</div></div>
     <div class="hand" aria-label="手牌">${v.hand.map((c) => card(v, c, `card|hand|${c}`)).join('') || '<span class="empty">没有手牌</span>'}</div>
   </footer></div>`;
 }

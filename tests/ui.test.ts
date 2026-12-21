@@ -3,9 +3,11 @@ import { ATTRIBUTES, createRuleset, legalActions, nextInt, sameAction, seedToSta
 import { rulebook } from '../src/ui/rulebook.ts';
 import { complete, pickable, toggle, tokensOf, type Selection } from '../src/ui/select.ts';
 import { ME, Session, type GameSetup } from '../src/ui/session.ts';
-import { goalsDone, hints, plantPreview } from '../src/ui/hints.ts';
+import { askMore, goalsDone, hints, morePlants, plantPreview } from '../src/ui/hints.ts';
 import { groupOf, stormSheet } from '../src/ui/sheets.ts';
-import { tipText } from '../src/ui/text.ts';
+import { tipText, eventTodo } from '../src/ui/text.ts';
+import { states } from '../src/ui/render.ts';
+import { BUILD, CURRENT, VERSIONS, versionList } from '../src/ui/versions.ts';
 import { play, resolve, reveal, setup } from './helpers.ts';
 
 const base: GameSetup = { playerCount: 4, seed: 'x', park: 'cave', style: 'full' };
@@ -126,12 +128,45 @@ test('得分提示：最多三条，只说眼前的事实；种植预览写出�
   expect(goalsDone(viewFor(full, 0))).toBe(true);
 });
 
+test('名额已满：不再提示争取，面板标出“满”', () => {
+  const s = setup({ parks: ['nord', 'sempione', 'stella'], planted: [['salice', 'taxodio'], ['ontano', 'pioppo_bianco', 'salice'], []], milestones: [{}, {}, {}] });
+  expect(hints(viewFor(s, 0)).join()).toContain('水岸再加1个可拿里程碑3分');
+  expect(states(viewFor(s, 0), 0, true)).not.toContain('名额已满');
+  s.players[1]!.milestones = { acqua: 'points' };
+  expect(hints(viewFor(s, 0)).join()).not.toContain('水岸');
+  expect(states(viewFor(s, 0), 0, true)).toContain('名额已满');
+});
+
+test('版本清单：首条是当前版本，每版都写了更新内容', () => {
+  expect(CURRENT).toBe(VERSIONS[0]);
+  for (const v of VERSIONS) expect(v.rules.length + v.app.length, v.id).toBeGreaterThan(0);
+  const html = versionList();
+  for (const t of [...VERSIONS.map((v) => v.id), BUILD]) expect(html).toContain(t);
+});
+
+test('城市造林日：只扣一张就确认时要问；没有更多手牌时不问；平时不问', () => {
+  const after = (event: string, hand: string[], n: number) => {
+    let s = setup({ parks: ['nord', 'sempione', 'stella'], event, phase: 'commit', hands: [hand, ['cedro'], ['ginkgo']] });
+    for (const c of hand.slice(0, n)) s = play(s, [0, { type: 'place', card: `${c}#1`, use: 'plant' }]).state;
+    return viewFor(s, 0);
+  };
+  const v = after('forestazione', ['olmo', 'tiglio', 'acero'], 1);
+  expect([askMore(v), morePlants(v)]).toEqual([true, 1]);
+  expect(askMore(after('forestazione', ['olmo', 'tiglio', 'acero'], 2))).toBe(false);
+  expect(askMore(after('forestazione', ['olmo'], 1))).toBe(false);
+  expect(askMore(after('topi', ['olmo', 'tiglio'], 1))).toBe(false);
+});
+
+test('每种事件都写了这轮要做什么', () => {
+  for (const e of Object.values(createRuleset().events)) expect(eventTodo(e.effect)).toMatch(/^[^{]{8,}。$/);
+});
+
 test('暴风雨弹层列出付法和付完后的手牌、积分；每个图标都有一句话说明', () => {
   const s = resolve(setup({ parks: ['cave', 'nord', 'stella'], event: 'temporale', hands: [['olmo', 'farnia', 'cedro'], [], []] })).state;
   s.players[0]!.eventPoints = 1;
   const html = stormSheet(viewFor(s, 0), [2, 1, 0], { label: '', act: 'do|9' }).body;
-  for (const t of ['弃2张手牌', '手牌 3→1张　事件积分 1→1分', '弃1张手牌，扣1分', '手牌 3→2张　事件积分 1→0分', '扣2分', '手牌 3→3张　事件积分 1→0分', '用专属技能免除全部代价']) expect(html).toContain(t);
+  for (const t of ['弃2张手牌', '手牌 3→1张　事件积分 1→1分', '弃1张手牌，扣1分', '手牌 3→2张　事件积分 1→0分', '扣2分', '手牌 3→3张　事件积分 1→-1分', '用专属技能免除全部代价']) expect(html).toContain(t);
   const rs = createRuleset();
-  expect(tipText(rs, 'attr', 'pioniere')).toBe('先锋能力“快速恢复”：每次用完植物技能，再抽1张牌');
+  expect(tipText(rs, 'attr', 'pioniere')).toBe('先锋能力“快速恢复”：用完技能后，可以不再种树，改为抽1张牌');
   for (const a of ATTRIBUTES) expect(tipText(rs, 'attr', a)).not.toMatch(/undefined|\{/);
 });

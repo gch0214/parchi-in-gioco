@@ -4,7 +4,7 @@ import plantsJson from '../../data/plants.json' with { type: 'json' };
 import parksJson from '../../data/parks.json' with { type: 'json' };
 import eventsJson from '../../data/events.json' with { type: 'json' };
 import type {
-  Abilities, Attribute, CardId, CityEvent, Config, EventEffect, EventId, Park, ParkId, Plant, PlantId, Ruleset,
+  Abilities, Attribute, CardId, CityEvent, Config, EventEffect, EventId, Park, ParkId, Plant, PlantId, SkillId, Ruleset,
 } from './types.ts';
 
 export const ATTRIBUTES: readonly Attribute[] = ['ombra', 'bosco', 'acqua', 'ornamento', 'pioniere', 'habitat'];
@@ -14,6 +14,8 @@ export interface RulesetOverrides {
   config?: Partial<Config>;
   abilities?: DeepPartial<Abilities>;
   eventEffects?: Record<EventId, EventEffect>;
+  /** 植物 → 改用的技能。 */
+  plantSkills?: Record<PlantId, SkillId>;
 }
 
 type DeepPartial<T> = T extends readonly unknown[] ? T : T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
@@ -38,10 +40,12 @@ export function createRuleset(overrides: RulesetOverrides = {}): Ruleset {
 
   const plants: Record<PlantId, Plant> = {};
   const cards: Record<CardId, Plant> = {};
-  for (const plant of plantsJson as Plant[]) {
+  for (const raw of plantsJson as Plant[]) {
+    const plant: Plant = { ...raw, skill: overrides.plantSkills?.[raw.id] ?? raw.skill };
     plants[plant.id] = plant;
     for (let i = 1; i <= plant.copies; i++) cards[`${plant.id}#${i}`] = plant;
   }
+  for (const id of Object.keys(overrides.plantSkills ?? {})) if (!plants[id]) throw new Error(`未知植物：${id}`);
   const parks: Record<ParkId, Park> = {};
   for (const p of parksJson as Park[]) parks[p.id] = p;
 

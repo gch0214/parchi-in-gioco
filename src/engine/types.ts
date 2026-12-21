@@ -94,8 +94,8 @@ export interface Abilities {
   milestones: Record<Attribute, MilestoneRule>;
   /** 为 null 时该公园没有专属技能。 */
   parks: Record<ParkId, AbilityRule | null>;
-  /** gainCard：庇护抵消移栽后，获得对方的那张移栽牌。 */
-  skills: Record<SkillId, { enabled: boolean; maxCards?: number; gainCard?: boolean }>;
+  /** 庇护抵消移栽后：gainCard 获得对方的那张移栽牌（否则进弃牌堆），drawCards 抽几张牌。 */
+  skills: Record<SkillId, { enabled: boolean; maxCards?: number; gainCard?: boolean; drawCards?: number }>;
   nurseryExchangeCards: number;
   durationMinutes: number[];
 }
@@ -169,7 +169,10 @@ export type Pending =
   | { type: 'order_events'; player: PlayerId }
   /** 亮牌后结算技能；目标此时才选。 */
   | { type: 'skill'; player: PlayerId; skill: SkillId; card: CardId }
-  | { type: 'must_plant'; player: PlayerId }
+  /** 资源调配附带的种植；draw 大于0时（先锋能力），可以不种，改为抽 draw 张。 */
+  | { type: 'must_plant'; player: PlayerId; draw: number }
+  /** 用完育苗、再生、移栽后，可再种一张手牌，也可以不种；draw 同上。 */
+  | { type: 'after_skill'; player: PlayerId; draw: number }
   /** card 是移栽牌本身，响应之前仍留在 from 的 placed 里。 */
   | { type: 'trapianto'; from: PlayerId; to: PlayerId; card: CardId; own: CardId; theirs: CardId }
   /** 里程碑阶段：队首玩家可再占领 left 个。 */
@@ -251,6 +254,10 @@ export type Action =
   /** 放弃这次技能，牌照样弃掉。 */
   | { type: 'skip_skill' }
   | { type: 'plant'; card: CardId }
+  /** 用完技能后不再种。 */
+  | { type: 'skip_plant' }
+  /** 先锋能力：不种，改为抽牌。 */
+  | { type: 'skill_draw' }
   // 响应与事件
   | { type: 'respond'; with: 'pass' }
   | { type: 'respond'; with: 'protezione'; card: CardId }
@@ -296,7 +303,7 @@ export type EventBody =
   | { type: 'points'; player: PlayerId; points: number; reason: 'event' | 'ability' }
   | { type: 'discarded'; player: PlayerId; cards: CardId[] }
   /** 付了暴风雨的代价：弃掉 cards，另有 points 份选择扣分，实际扣了 lost 分。 */
-  | { type: 'storm_paid'; player: PlayerId; cards: CardId[]; points: number; lost: number }
+  | { type: 'storm_paid'; player: PlayerId; cards: CardId[]; points: number }
   | { type: 'passed_left'; player: PlayerId; to: PlayerId; cards?: CardId[] }
   | { type: 'game_over' };
 

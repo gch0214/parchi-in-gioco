@@ -1,5 +1,5 @@
 import {
-  canTrade, exchangeLimit, legalActions, milestoneOptions, sameAction, seatAt, SYSTEM, upcomingEvents,
+  canTrade, exchangeLimit, legalActions, milestoneOptions, plantable, sameAction, seatAt, SYSTEM, upcomingEvents,
 } from './legal.ts';
 import { activePerk, qualified, slotsLeft } from './milestones.ts';
 import { nextInt, seedToState, shuffled } from './rng.ts';
@@ -200,12 +200,6 @@ function reportMissed(s: GameState, player: PlayerId, ev: GameEvent[]): void {
   }
 }
 
-/** 先锋能力：技能（含庇护和被抵消的技能）结算后抽牌。 */
-function drawAfterSkill(s: GameState, player: PlayerId, ev: GameEvent[]): void {
-  const perk = activePerk(s.ruleset, s.players[player]!, 'draw_after_skill');
-  if (perk && drawToHand(s, player, perk.cards, ev) > 0) ev.push({ type: 'perk', player, attribute: perk.attribute });
-}
-
 // ---------- 流程 ----------
 
 function startFirstRound(s: GameState, ev: GameEvent[]): void {
@@ -286,26 +280,30 @@ function reveal(s: GameState, ev: GameEvent[]): void {
 
 function nextSkill(s: GameState, ev: GameEvent[]): void {
   s.acting = null;
-  while (s.skillQueue.length > 0) {
-    const player = s.skillQueue.shift()!;
-    const { card } = s.players[player]!.placed[0]!;
-    const { skill } = s.ruleset.cards[card]!;
-    s.pending = { type: 'skill', player, skill, card };
-    if (legalActions(s, player).length > 0) {
-      s.acting = player;
-      return;
-    }
-    s.pending = null;
-    dropSkillCard(s, player);
-    ev.push({ type: 'skill_failed', player, skill, card, reason: 'no_target' });
-  }
-  startMilestones(s, ev);
+  const player = s.skillQueue.shift();
+  if (player === undefined) return startMilestones(s, ev);
+  s.acting = player;
+  const { card } = s.players[player]!.placed[0]!;
+  const { skill } = s.ruleset.cards[card]!;
+  s.pending = { type: 'skill', player, skill, card };
+  if (legalActions(s, player).length > 0) return;
+  s.pending = null;
+  dropSkillCard(s, player);
+  ev.push({ type: 'skill_failed', player, skill, card, reason: 'no_target' });
+  if (skill === 'scambio' || skill === 'protezione') return nextSkill(s, ev);
+  afterSkill(s, ev); // 失去目标的，仍可再种一棵
 }
 
-/** 技能结算完毕：先处理“技能后抽牌”，再轮到下一个技能。 */
-function endSkill(s: GameState, ev: GameEvent[]): void {
-  drawAfterSkill(s, s.acting!, ev);
-  nextSkill(s, ev);
+function skillDraw(s: GameState, player: PlayerId): number {
+  return activePerk(s.ruleset, s.players[player]!, 'draw_after_skill')?.cards ?? 0;
+}
+
+/** 育苗、再生、移栽结算完毕：可再种一张手牌（先锋能力可改为抽牌），然后轮到下一位。 */
+function afterSkill(s: GameState, ev: GameEvent[]): void {
+  const player = s.acting!;
+  const draw = skillDraw(s, player);
+  if (draw === 0 && plantable(s.players[player]!).length === 0) return nextSkill(s, ev);
+  s.pending = { type: 'after_skill', player, draw };
 }
 
 function dropSkillCard(s: GameState, player: PlayerId): void {
@@ -513,12 +511,12 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
           dropSkillCard(s, player);
           ev.push({ type: 'planted', player, card: a.take, from: pile });
           if (pile === 'nursery') refillNursery(s, ev);
-          return endSkill(s, ev);
+          return afterSkill(s, ev);
         }
         case 'scambio':
           dropSkillCard(s, player);
           exchange(s, player, a.give, a.take, 'nursery', ev);
-          s.pending = { type: 'must_plant', player };
+          s.pending = { type: 'must_plant', player, draw: skillDraw(s, player) };
           return;
         case 'trapianto':
           // 总是询问对方，以免“没有响应窗口”泄露对方手牌
@@ -536,11 +534,23 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
       ev.push({ type: 'skill_failed', player, skill: p.skill, card: p.card, reason: 'skipped' });
       return nextSkill(s, ev);
 
-    case 'plant': // 资源调配附带的种植
+    case 'plant': // 资源调配附带的，或用完技能后再种的
       s.pending = null;
       move(me.hand, me.planted, a.card);
       ev.push({ type: 'planted', player, card: a.card, from: 'hand' });
-      return endSkill(s, ev);
+      return nextSkill(s, ev);
+
+    case 'skip_plant':
+      s.pending = null;
+      return nextSkill(s, ev);
+
+    case 'skill_draw': {
+      if (p?.type !== 'after_skill' && p?.type !== 'must_plant') break;
+      s.pending = null;
+      const perk = activePerk(s.ruleset, me, 'draw_after_skill')!;
+      if (drawToHand(s, player, p.draw, ev) > 0) ev.push({ type: 'perk', player, attribute: perk.attribute });
+      return nextSkill(s, ev);
+    }
 
     // ----- 响应与事件 -----
     case 'respond':
@@ -640,16 +650,16 @@ function respond(s: GameState, player: PlayerId, a: Extract<Action, { type: 'res
   } else {
     move(me.hand, s.discard, a.card);
     ev.push({ type: 'skill_used', player, skill: 'protezione', card: a.card });
-    const gain = s.ruleset.abilities.skills.protezione.gainCard === true;
+    const { gainCard: gain = false, drawCards = 0 } = s.ruleset.abilities.skills.protezione;
     if (gain) {
       from.placed = [];
       me.hand.push(p.card);
       me.fresh.push(p.card);
     } else dropSkillCard(s, p.from);
     ev.push({ type: 'blocked', player, by: 'protezione', what: 'trapianto', ...(gain && { gained: p.card }) });
-    drawAfterSkill(s, player, ev);
+    if (drawCards > 0) drawToHand(s, player, drawCards, ev);
   }
-  endSkill(s, ev);
+  afterSkill(s, ev);
 }
 
 /** 所有人秘密选好暴风雨的付法之后，一起公开并执行。 */
@@ -671,9 +681,8 @@ function chooseStorm(s: GameState, player: PlayerId, choice: { discard: CardId[]
     }
     for (const card of c.discard) move(me.hand, s.discard, card);
     const points = e.options.includes('lose_1_point') ? e.costs - c.discard.length : 0;
-    const lost = Math.min(points, Math.max(0, me.eventPoints)); // 最多扣到0
-    me.eventPoints -= lost;
-    ev.push({ type: 'storm_paid', player: who, cards: c.discard, points, lost });
+    me.eventPoints -= points; // 可以为负
+    ev.push({ type: 'storm_paid', player: who, cards: c.discard, points });
   }
   settleQueue(s);
 }

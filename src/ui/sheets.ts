@@ -7,7 +7,7 @@ import { button, card, goalRows, placed, states, type Button } from './render.ts
 import { plantPreview } from './hints.ts';
 import { chip, goalText, SKILLS, slotText, tipChip } from './rulebook.ts';
 import { complete, milestoneToken, pickable, playerToken, wantToken, type Selection } from './select.ts';
-import { ATTR, effectText, perkText, playerName, skillText, STATUS } from './text.ts';
+import { ATTR, effectText, eventReminder, eventTodo, perkText, playerName, skillText, STATUS } from './text.ts';
 
 export interface SheetView { title: string; body: string; buttons: Button[]; /** 不能用 × 关掉。 */ sticky?: boolean; wide?: boolean }
 
@@ -72,24 +72,25 @@ export function pickSheet(v: PlayerView, title: string, prompt: string, sel: Sel
 
 // ---------- 里程碑 ----------
 
-export function milestoneSheet(v: PlayerView, sel: Selection, passAct: Button | null): SheetView {
+export function milestoneSheet(v: PlayerView, sel: Selection, passAct: Button | null, remind = true): SheetView {
   const rs = v.ruleset;
   const c = rs.config;
   const me = v.players[v.me]!;
   const attrs = ATTRIBUTES.filter((a) => qualified(rs, me).some((q) => q.attribute === a));
   const can = pickable(sel);
   const left = c.rounds - v.round;
+  const event = remind ? eventReminder(rs.events[v.currentEvent]?.effect, 'milestone') : '';
   const pick = complete(sel);
   const row = (a: Attribute): string => {
     const n = countAttribute(rs, me.planted, a);
     const k = slotsLeft(rs, v.players, a);
-    if (k < 1) return `<section class="ms a-${a} none"><h3>${chip(a)} 你有${n}个，但名额已满</h3></section>`;
+    if (k < 1) return `<section class="ms a-${a} none"><h3>${tipChip(a)} 你有${n}个 <span class="left">已满</span></h3></section>`;
     const need = c.milestone_points_threshold - n;
     const opt = (choice: 'ability' | 'points', html: string): string => {
       const t = milestoneToken(a, choice);
       return `<button class="pickone${sel.picks.includes(t) ? ' picked' : ''}" data-act="tok|${t}" aria-pressed="${sel.picks.includes(t)}" ${can.has(t) ? '' : 'disabled'}>${html}</button>`;
     };
-    return `<section class="ms a-${a}"><h3>${chip(a)} 你有${n}个 <span class="left${k === 1 ? ' last' : ''}">${k === 1 ? '只剩最后1个名额' : `剩${k}个名额`}</span></h3><div class="two">
+    return `<section class="ms a-${a}"><h3>${tipChip(a)} 你有${n}个 <span class="left${k === 1 ? ' last' : ''}">${k === 1 ? '只剩最后1个名额' : `剩${k}个名额`}</span></h3><div class="two">
       ${opt('ability', `<b>拿能力：${perkText(rs, a).zh}</b><span>${perkText(rs, a).text}</span>`)}
       ${opt('points', `<b>拿${c.milestone_points}分</b><span>${need > 0 ? `要${c.milestone_points_threshold}个才能拿分` : '立即获得，永久保留'}</span>`)}</div>
       ${need > 0 ? `<p class="note">再有${need}个可拿${c.milestone_points}分，但名额可能被抢走。</p>` : ''}</section>`;
@@ -97,7 +98,7 @@ export function milestoneSheet(v: PlayerView, sel: Selection, passAct: Button | 
   const chosen = pick?.type === 'milestone' ? `占领${ATTR[pick.attribute].zh}，${pick.choice === 'points' ? `拿${c.milestone_points}分` : '拿能力'}` : '确认占领';
   return {
     title: '占领里程碑',
-    body: `<p>这一轮最多占${c.milestones_per_round}个。${left > 0 ? `之后还有${left}轮。` : '这是最后一轮。'}</p>${attrs.map(row).join('')}`,
+    body: `<p>这一轮最多占${c.milestones_per_round}个。${left > 0 ? `之后还有${left}轮。` : '这是最后一轮。'}${event ? `${event}。` : ''}</p>${remind && left < 1 && attrs.some((a) => slotsLeft(rs, v.players, a) > 0) ? '<p class="note">这是最后一轮，能力可能不再有机会使用。</p>' : ''}${attrs.map(row).join('')}`,
     buttons: [{ label: chosen, act: 'confirm', primary: true, disabled: !pick }, ...(passAct ? [passAct] : [])],
   };
 }
@@ -117,6 +118,28 @@ export function boardSheet(v: PlayerView): SheetView {
   };
 }
 
+/** 能占却要跳过时，提醒一次。 */
+export function skipMilestoneSheet(v: PlayerView, skip: Button): SheetView {
+  const rs = v.ruleset;
+  const open = ATTRIBUTES.filter((a) => qualified(rs, v.players[v.me]!).some((q) => q.attribute === a) && slotsLeft(rs, v.players, a) > 0);
+  return {
+    title: '这轮不占里程碑？',
+    body: `<p>你现在可以占领：</p><ul class="lines">${open.map((a) => `<li>${tipChip(a)} 剩${slotsLeft(rs, v.players, a)}个名额</li>`).join('')}</ul><p>不占也可以，但名额可能被别人占满。</p>`,
+    buttons: [{ label: '回去占领', act: 'decide', primary: true }, skip],
+  };
+}
+
+// ---------- 每轮事件 ----------
+
+export function eventSheet(v: PlayerView): SheetView {
+  const e = v.ruleset.events[v.currentEvent]!;
+  return {
+    title: `第${v.round}轮`, sticky: true,
+    body: `<div class="bigevent"><h3>${e.zh}</h3><p>${e.it}</p><p>${effectText(e.effect)}</p></div><h3>这轮你要做什么</h3><p>${eventTodo(e.effect)}</p>`,
+    buttons: [{ label: '开始这一轮', act: 'close-event', primary: true }],
+  };
+}
+
 // ---------- 暴风雨 ----------
 
 /** 列出可用的付法，以及付完后的手牌数和积分。 */
@@ -133,9 +156,9 @@ export function stormSheet(v: PlayerView, ways: readonly number[], exempt: Butto
       <div class="opts">${ways.map((k) => {
         const lose = costs - k;
         const title = [k ? `弃${k}张手牌` : '', lose ? `扣${lose}分` : ''].filter(Boolean).join('，');
-        return row(`storm|${k}`, title, v.hand.length - k, Math.max(0, points - lose));
+        return row(`storm|${k}`, title, v.hand.length - k, points - lose);
       }).join('')}${exempt ? row(exempt.act, '用专属技能免除全部代价', v.hand.length, points) : ''}</div>
-      ${points < costs && ways.some((k) => costs - k > points) ? '<p class="note">事件积分最多扣到0，不会变成负数。</p>' : ''}`,
+      ${ways.some((k) => costs - k > points) ? '<p class="note">事件积分可以变成负数，计入总分。</p>' : ''}`,
     buttons: [],
   };
 }
