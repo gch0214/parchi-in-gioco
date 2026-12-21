@@ -1,0 +1,12 @@
+[
+  {"id": "ondata_di_calore", "zh": "高温预警", "it": "Ondata di calore", "effect": {"v0.1": {"type": "threshold", "attribute": "ombra", "min": 2, "points": 2}, "v0.2": {"type": "most", "attribute": "ombra", "points": 2}}},
+  {"id": "temporale", "zh": "夏季暴风雨", "it": "Temporale estivo", "effect": {"v0.1": {"type": "discard", "cards": 1, "otherwise_points": -1}, "v0.2": {"type": "discard", "cards": 2, "otherwise": "lose_one_planted"}}},
+  {"id": "siccita", "zh": "持续干旱", "it": "Siccità", "effect": {"v0.1": {"type": "penalty", "attribute": "acqua", "points": -1}, "v0.2": {"type": "most", "attribute": "acqua", "points": 2}}},
+  {"id": "migrazione", "zh": "候鸟迁徙", "it": "Migrazione", "effect": {"v0.1": {"type": "most", "attribute": "habitat", "points": 2}, "v0.2": {"type": "most", "attribute": "habitat", "points": 2}}},
+  {"id": "lavori_pubblici", "zh": "市政施工", "it": "Lavori pubblici", "effect": {"v0.1": {"type": "block_nursery_trade"}, "v0.2": {"type": "most", "attribute": "pioniere", "points": 2, "block_nursery_trade": true}}},
+  {"id": "fashion_week", "zh": "米兰时装周", "it": "Fashion Week", "effect": {"v0.1": {"type": "most", "attribute": "ornamento", "points": 2}, "v0.2": {"type": "most", "attribute": "ornamento", "points": 2}}},
+  {"id": "forestazione", "zh": "城市造林日", "it": "Forestazione urbana", "effect": {"v0.1": {"type": "extra_plant", "cards": 1}, "v0.2": {"type": "extra_plant", "cards": 1}}},
+  {"id": "topi", "zh": "鼠鼠大迁徙", "it": "Topi a Milano", "effect": {"v0.1": {"type": "pass_left_random", "cards": 1}, "v0.2": {"type": "pass_left_random", "cards": 1}}},
+  {"id": "foliage", "zh": "观赏秋色", "it": "Foliage", "effect": {"v0.1": {"type": "threshold", "attribute": "ornamento", "min": 2, "points": 2}, "v0.2": {"type": "most", "attribute": "bosco", "points": 2}}},
+  {"id": "verso_il_parco", "zh": "去公园来了！", "it": "Verso il Parco", "effect": {"v0.1": {"type": "most_species", "points": 2}, "v0.2": {"type": "most_attribute_types", "points": 2}}}
+]

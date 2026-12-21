@@ -1,0 +1,10 @@
+[
+  {"id": "sempione", "name": "Parco Sempione", "role": "历史名园", "goals": ["ombra", "ornamento"], "ability": "从苗圃拿一张植物到手牌，苗圃随即补牌"},
+  {"id": "montanelli", "name": "Giardini Indro Montanelli", "role": "城市花园", "goals": ["ornamento", "habitat"], "ability": "本轮获得事件积分时，额外加2分"},
+  {"id": "nord", "name": "Parco Nord", "role": "城市森林", "goals": ["bosco", "habitat"], "ability": "本回合额外种植一张手牌"},
+  {"id": "boscoincitta", "name": "Boscoincittà", "role": "社区造林", "goals": ["bosco", "pioniere"], "ability": "完成一次玩家交易后，从苗圃拿一张植物到手牌，苗圃随即补牌"},
+  {"id": "cave", "name": "Parco delle Cave", "role": "生态再生", "goals": ["acqua", "habitat"], "ability": "抵消一次针对自己的负面事件或强制移栽"},
+  {"id": "stella", "name": "Monte Stella", "role": "战后重建", "goals": ["pioniere", "ombra"], "ability": "从弃牌堆拿一张植物到手牌"},
+  {"id": "portello", "name": "Parco Portello", "role": "后工业景观", "goals": ["pioniere", "ornamento"], "ability": "查看接下来两张事件牌并决定顺序（剩余不足两张时不能发动）"},
+  {"id": "forlanini", "name": "Parco Forlanini", "role": "乡野景观", "goals": ["acqua", "bosco"], "ability": "用最多三张手牌与苗圃等量交换"}
+]
