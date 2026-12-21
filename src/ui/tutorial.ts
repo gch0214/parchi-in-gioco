@@ -36,7 +36,7 @@ const auto = (player: PlayerId, ...actions: Action[]): Beat[] => actions.map((ac
 const advance = auto(SYSTEM, { type: 'advance' });
 
 export const SCRIPT: readonly Beat[] = [
-  { kind: 'say', step: 1, title: '认识公园', focus: '.own', text: '你扮演 Parco Nord，目标是森林和生态栖息（简称“栖息”）。每个目标有2个得1分，3个得3分。' },
+  { kind: 'say', step: 1, title: '认识公园', focus: '.own', text: '你扮演 Parco Nord，目标是森林和生态栖息（简称“栖息”）。每个目标有2个得1分，3个得2分，4个得4分。' },
   { kind: 'do', step: 2, title: '开局种植', focus: '[data-card="farnia#1"]', action: { type: 'open', cards: ['farnia#1'] },
     text: '每张植物有两种属性，欧洲栎正好是你要的森林和栖息。点它，再点“种下”。' },
   ...auto(PORTELLO, { type: 'open', cards: ['betulla#1'] }),
@@ -83,7 +83,7 @@ export const SCRIPT: readonly Beat[] = [
     text: '选欧洲槭种下，你的森林就有3个了。' },
   ...auto(PORTELLO, { type: 'skill', skill: 'trapianto', own: 'betulla#1', target: NORD, theirs: 'farnia#1' }),
   { kind: 'do', step: 10, title: '庇护', focus: '.sheet-foot .primary:enabled', action: { type: 'respond', with: 'protezione', card: 'ippocastano#1' },
-    text: 'Portello 用刚换走的白杨发动移栽，要拿桦树换你的欧洲栎。打出七叶树，用庇护抵消。' },
+    text: 'Portello 用刚换走的白杨发动移栽，要拿桦树换你的欧洲栎。打出七叶树抵消，还能得到这张白杨。' },
   { kind: 'do', step: 10, title: '第二次占领', focus: '[data-act="tok|m:habitat:ability"]', action: { type: 'milestone', attribute: 'habitat', choice: 'ability' },
     text: '每轮都有一次占领机会，这轮占栖息、拿能力。它让你在事件比较时多算1个，马上就能用。' },
   ...advance,

@@ -38,7 +38,7 @@ export function newGame(opts: NewGameOptions): StepResult {
   if (eventDeck.length < config.rounds) throw new Error('事件牌不足');
 
   const players = (opts.parks ?? randomParks).map((park): PlayerState => ({
-    park, hand: [], planted: [], placed: [], eventPoints: 0, milestones: {}, milestonePoints: 0, abilityUsed: false, knownEvents: [],
+    park, hand: [], planted: [], placed: [], eventPoints: 0, milestones: {}, milestonePoints: 0, abilityUsed: false, knownEvents: [], fresh: [],
     trades: 0, called: false, exchanged: false, extraPlants: 0, doneTrading: false, ready: false,
   }));
   for (let i = 0; i < config.starting_hand; i++) for (const p of players) p.hand.push(deck.pop()!);
@@ -93,7 +93,7 @@ function cloneState(s: GameState): GameState {
     skillQueue: s.skillQueue.slice(),
     players: s.players.map((p) => ({
       ...p, milestones: { ...p.milestones }, hand: p.hand.slice(), planted: p.planted.slice(), placed: p.placed.slice(),
-      knownEvents: p.knownEvents.slice(),
+      knownEvents: p.knownEvents.slice(), fresh: p.fresh.slice(),
     })),
     deck: s.deck.slice(),
     discard: s.discard.slice(),
@@ -107,6 +107,7 @@ function cloneState(s: GameState): GameState {
 function clonePending(p: GameState['pending']): GameState['pending'] {
   if (!p) return null;
   if (p.type === 'opening') return { ...p, queue: p.queue.slice(), chosen: p.chosen.slice() };
+  if (p.type === 'storm') return { ...p, queue: p.queue.slice(), chosen: p.chosen.slice() };
   if (p.type === 'call') return { ...p, queue: p.queue.slice(), answers: p.answers.slice() };
   return 'queue' in p ? ({ ...p, queue: p.queue.slice() } as GameState['pending']) : { ...p };
 }
@@ -219,7 +220,7 @@ function startRound(s: GameState, ev: GameEvent[]): void {
   s.phase = 'draw';
   const e = s.ruleset.events[s.currentEvent]!.effect;
   for (const p of s.players) {
-    Object.assign(p, { trades: 0, called: false, exchanged: false, doneTrading: false, ready: false, extraPlants: e.type === 'extra_plant' ? e.cards : 0 });
+    Object.assign(p, { fresh: [], trades: 0, called: false, exchanged: false, doneTrading: false, ready: false, extraPlants: e.type === 'extra_plant' ? e.cards : 0 });
     p.knownEvents.shift();
   }
   ev.push({ type: 'event_revealed', round: s.round, event: s.currentEvent });
@@ -325,16 +326,8 @@ function resolveEvent(s: GameState, ev: GameEvent[]): void {
     case 'most_attribute_types':
       return awardMost(s, e.points, (p) => countAttributeTypes(rs, p.planted), ev);
     case 'storm': {
-      const queue: PlayerId[] = [];
-      for (const i of seats) {
-        const p = s.players[i]!;
-        const perk = activePerk(rs, p, 'shelter');
-        if (perk) ev.push({ type: 'perk', player: i, attribute: perk.attribute });
-        // 两项都做不到的玩家不受影响
-        else if (p.hand.length >= e.discard || p.planted.length >= e.or_lose_planted) queue.push(i);
-      }
-      s.pending = { type: 'storm', queue };
-      return settleQueue(s);
+      s.pending = { type: 'storm', queue: seats, chosen: s.players.map(() => null) };
+      return;
     }
     case 'pass_left_random': {
       // 先全部抽出，再同时交付
@@ -528,9 +521,8 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
           s.pending = { type: 'must_plant', player };
           return;
         case 'trapianto':
-          dropSkillCard(s, player);
           // 总是询问对方，以免“没有响应窗口”泄露对方手牌
-          s.pending = { type: 'trapianto', from: player, to: a.target, own: a.own, theirs: a.theirs };
+          s.pending = { type: 'trapianto', from: player, to: a.target, card: p.card, own: a.own, theirs: a.theirs };
           ev.push({ type: 'trapianto_declared', player, to: a.target, own: a.own, theirs: a.theirs });
           return;
       }
@@ -554,10 +546,8 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
     case 'respond':
       return respond(s, player, a, ev);
 
-    case 'lose_planted':
-      for (const c of a.cards) move(me.planted, s.discard, c);
-      ev.push({ type: 'lost_planted', player, cards: a.cards });
-      return nextInQueue(s);
+    case 'storm_pay':
+      return chooseStorm(s, player, { discard: a.discard }, ev);
 
     case 'event_bonus': {
       const rule = s.ruleset.abilities.parks[me.park];
@@ -632,28 +622,58 @@ function completeTrade(s: GameState, from: PlayerId, give: CardId, offer: Offer,
 }
 
 function respond(s: GameState, player: PlayerId, a: Extract<Action, { type: 'respond' }>, ev: GameEvent[]): void {
-  const me = s.players[player]!;
   const p = s.pending!;
-  if (a.with === 'protezione') {
+  if (p.type === 'storm') return chooseStorm(s, player, 'exempt', ev);
+  if (p.type !== 'trapianto') return;
+  const me = s.players[player]!;
+  const from = s.players[p.from]!;
+  s.pending = null;
+  if (a.with === 'pass') {
+    dropSkillCard(s, p.from);
+    move(from.planted, me.planted, p.own);
+    move(me.planted, from.planted, p.theirs);
+    ev.push({ type: 'trapianto_done', player: p.from, to: player, own: p.own, theirs: p.theirs });
+  } else if (a.with === 'ability') {
+    dropSkillCard(s, p.from);
+    markAbility(s, player, ev);
+    ev.push({ type: 'blocked', player, by: 'ability', what: 'trapianto' });
+  } else {
     move(me.hand, s.discard, a.card);
     ev.push({ type: 'skill_used', player, skill: 'protezione', card: a.card });
-  } else if (a.with === 'ability') {
-    markAbility(s, player, ev);
+    const gain = s.ruleset.abilities.skills.protezione.gainCard === true;
+    if (gain) {
+      from.placed = [];
+      me.hand.push(p.card);
+      me.fresh.push(p.card);
+    } else dropSkillCard(s, p.from);
+    ev.push({ type: 'blocked', player, by: 'protezione', what: 'trapianto', ...(gain && { gained: p.card }) });
+    drawAfterSkill(s, player, ev);
   }
-  if (a.with !== 'pass') ev.push({ type: 'blocked', player, by: a.with, what: p.type === 'trapianto' ? 'trapianto' : 'event' });
-
-  if (p.type === 'trapianto') {
-    s.pending = null;
-    if (a.with === 'pass') {
-      const from = s.players[p.from]!;
-      move(from.planted, me.planted, p.own);
-      move(me.planted, from.planted, p.theirs);
-      ev.push({ type: 'trapianto_done', player: p.from, to: player, own: p.own, theirs: p.theirs });
-    }
-    if (a.with === 'protezione') drawAfterSkill(s, player, ev);
-    return endSkill(s, ev);
-  }
-  if (a.with === 'protezione') drawAfterSkill(s, player, ev);
-  nextInQueue(s);
+  endSkill(s, ev);
 }
 
+/** 所有人秘密选好暴风雨的付法之后，一起公开并执行。 */
+function chooseStorm(s: GameState, player: PlayerId, choice: { discard: CardId[] } | 'exempt', ev: GameEvent[]): void {
+  const p = s.pending;
+  const e = s.ruleset.events[s.currentEvent]!.effect;
+  if (p?.type !== 'storm' || e.type !== 'storm') return;
+  p.chosen[player] = choice;
+  p.queue.shift();
+  if (p.queue.length > 0) return;
+  for (let i = 0; i < s.players.length; i++) {
+    const who = seatAt(s, i);
+    const me = s.players[who]!;
+    const c = p.chosen[who]!;
+    if (c === 'exempt') {
+      markAbility(s, who, ev);
+      ev.push({ type: 'blocked', player: who, by: 'ability', what: 'event' });
+      continue;
+    }
+    for (const card of c.discard) move(me.hand, s.discard, card);
+    const points = e.options.includes('lose_1_point') ? e.costs - c.discard.length : 0;
+    const lost = Math.min(points, Math.max(0, me.eventPoints)); // 最多扣到0
+    me.eventPoints -= lost;
+    ev.push({ type: 'storm_paid', player: who, cards: c.discard, points, lost });
+  }
+  settleQueue(s);
+}

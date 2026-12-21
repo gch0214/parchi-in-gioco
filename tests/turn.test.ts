@@ -220,12 +220,36 @@ test('移栽：互换；没有庇护也照样询问；可被手里的庇护抵�
   expect([done.players[0]!.planted, done.players[1]!.planted]).toEqual([['olmo#1'], ['platano#1', 'farnia#1']]);
   const blocked = play(ask, [1, { type: 'respond', with: 'protezione', card: 'acero#1' }]);
   expect(blocked.state.players[0]!.planted).toEqual(['farnia#1']);
-  expect(blocked.state.discard).toEqual(['robinia#1', 'acero#1']);
+  expect([blocked.state.discard, blocked.state.players[1]!.hand]).toEqual([['acero#1'], ['robinia#1']]); // 移栽牌归被移栽的一方
+  expect(allCards(blocked.state)).toHaveLength(57);
   expect(blocked.events.map((e) => e.type)).toContain('blocked');
 
   const bare = setup({ parks: ['sempione', 'nord', 'stella'], hands: [['robinia'], ['platano']], planted: [['farnia'], ['olmo'], []] });
   const only = play(reveal(bare, { 0: ['robinia#1:skill'], 1: ['platano#1:plant'] }).state, swap).state;
   expect(legalActions(only, 1)).toEqual([{ type: 'respond', with: 'pass' }]);
+});
+
+test('庇护得到的移栽牌：下一轮才能种下；不影响本轮占里程碑；Cave 抵消时不获得', () => {
+  const o = { parks: ['sempione', 'nord', 'cave'], planted: [['cedro'], ['olmo', 'farnia'], ['tiglio']], nursery };
+  const s = setup({ ...o, hands: [['robinia'], ['platano', 'salice']] });
+  const got = play(reveal(s, { 0: ['robinia#1:skill'], 1: ['salice#1:skill'] }).state,
+    [0, { type: 'skill', skill: 'trapianto', own: 'cedro#1', target: 1, theirs: 'olmo#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }]).state;
+  expect(got.players[1]!.fresh).toEqual(['robinia#1']);
+  // 手里只有刚得到的牌：资源调配必须先换到别的牌
+  expect(legalActions(got, 1).every((a) => a.type !== 'skill' || (a.skill === 'scambio' && a.take.length === 1))).toBe(true);
+  const both = setup({ ...o, hands: [['robinia'], ['platano', 'salice', 'acero']] });
+  const mid = play(reveal(both, { 0: ['robinia#1:skill'], 1: ['salice#1:skill'] }).state,
+    [0, { type: 'skill', skill: 'trapianto', own: 'cedro#1', target: 1, theirs: 'olmo#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }],
+    [1, { type: 'skill', skill: 'scambio', give: [], take: [] }]).state;
+  expect(legalActions(mid, 1)).toEqual([{ type: 'plant', card: 'acero#1' }]);
+  const later = play(mid, [1, { type: 'plant', card: 'acero#1' }]).state;
+  expect(later.pending).toMatchObject({ type: 'milestone', queue: expect.arrayContaining([1]) });
+  const next = advance(advance(play(later, ...[0, 1, 2].filter((i) => waitingFor(later).includes(i)).map((i): Step => [i, { type: 'milestone_pass' }])).state).state).state;
+  expect(next.players.map((p) => p.fresh)).toEqual([[], [], []]);
+
+  const cave = play(reveal(setup({ ...o, hands: [['robinia']] }), { 0: ['robinia#1:skill'] }).state,
+    [0, { type: 'skill', skill: 'trapianto', own: 'cedro#1', target: 2, theirs: 'tiglio#1' }], [2, { type: 'respond', with: 'ability' }]).state;
+  expect([cave.discard, cave.players[2]!.hand]).toEqual([['robinia#1'], []]);
 });
 
 test('牌堆用尽时重洗；两堆皆空时跳过抽牌和补牌', () => {

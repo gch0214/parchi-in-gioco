@@ -1,15 +1,16 @@
 import './style.css';
-import { createRuleset, sameAction, type Action, type CardId, type PlayerView } from '../engine/index.ts';
+import { canTransplant, createRuleset, sameAction, type Action, type CardId, type PlayerView } from '../engine/index.ts';
+import { goalsDone } from './hints.ts';
 import { SCENE } from './icons.ts';
 import { card, renderGame, tutorBar, type Button, type TutorTip } from './render.ts';
 import { chip, rulebook } from './rulebook.ts';
 import { complete, toggle, tokensOf, type Selection } from './select.ts';
 import { ME, Session, type GameSetup, type Saved, type Table } from './session.ts';
 import {
-  ABOUT, boardSheet, cardSheet, groupOf, helpSheet, lessonSheet, listSheet, logSheet, milestoneSheet, pickSheet, resultSheet, roundSheet, seatSheet, sheetHtml,
+  ABOUT, boardSheet, cardSheet, groupOf, helpSheet, lessonSheet, listSheet, logSheet, milestoneSheet, pickSheet, resultSheet, roundSheet, seatSheet, sheetHtml, stormSheet,
   type SheetView,
 } from './sheets.ts';
-import { ATTR, perkText, playerName, skillText, USE } from './text.ts';
+import { ATTR, perkText, playerName, skillText, tipText, USE } from './text.ts';
 import { Tutorial } from './tutorial.ts';
 
 const app = document.getElementById('app')!;
@@ -18,7 +19,7 @@ const printArea = document.getElementById('print')!;
 const dlg = document.getElementById('dlg') as HTMLDialogElement;
 const SPEEDS = [['慢速', 1700], ['正常', 1000], ['快速', 130]] as const;
 const FAST = 2;
-const KEY = 'parchi:v4.7';
+const KEY = 'parchi:v5';
 
 interface Sheet { view: () => SheetView; sel?: Selection }
 
@@ -32,6 +33,10 @@ let resultShown = false;
 let tutorShown = -1;
 let speed = Number(load('speed') ?? 1);
 if (!SPEEDS[speed]) speed = 1;
+/** 得分提示：在菜单里开关，在桌面上收起或展开。 */
+let hintsOn = load('hints') !== false;
+let hintsOpen = true;
+let goalsShown = false;
 let setup: GameSetup = { playerCount: 4, seed: '', park: '', style: 'full', ...(load('setup') as Partial<GameSetup> | null) };
 
 function load(k: string): unknown {
@@ -85,6 +90,7 @@ function begin(t: Table): void {
   table = t;
   asked = tutorShown = -1;
   resultShown = false;
+  goalsShown = false;
   roundShown = t.view.round - 1;
   save('seen', true);
   save('active', t instanceof Tutorial ? 'tut' : 'game');
@@ -127,9 +133,9 @@ function update(): void {
   schedule();
 }
 
-/** 只有“不抵消”或“不响应”可选，自动跳过。 */
+/** 只有一种选择（不抵消、不响应、暴风雨只能扣分），自动执行。 */
 function forced(legal: Action[]): boolean {
-  return legal.length === 1 && (legal[0]!.type === 'respond' || legal[0]!.type === 'call_answer');
+  return legal.length === 1 && (legal[0]!.type === 'respond' || legal[0]!.type === 'call_answer' || legal[0]!.type === 'storm_pay');
 }
 
 let pressing = false;
@@ -225,8 +231,8 @@ function showResult(): void {
 
 // ---------- 真人的决定 ----------
 
-function pick(title: string, prompt: string, list: Action[], confirm: string, extra: Button[] = [], picks: string[] = [], intro = '', dim = false): void {
-  const s: Sheet = { sel: { options: list, picks }, view: () => pickSheet(table!.view, title, prompt, s.sel!, { confirm, extra, intro, dim }) };
+function pick(title: string, prompt: string, list: Action[], confirm: string, extra: Button[] = [], picks: string[] = [], intro = '', dim = false, preview = false): void {
+  const s: Sheet = { sel: { options: list, picks }, view: () => pickSheet(table!.view, title, prompt, s.sel!, { confirm, extra, intro, dim, preview }) };
   openSheet(s);
 }
 
@@ -263,20 +269,18 @@ function decide(): void {
       const skip = find((a) => a.type === 'skip_skill').map((a) => button(a, '放弃技能'));
       return pick(`${zh(p.card)}：${sk.zh}`, sk.text, can.filter((a) => a.type === 'skill'), p.skill === 'scambio' ? '确认，接着种植' : '发动', skip);
     }
-    case 'must_plant': return pick('资源调配', '现在选一张手牌种下。', can, '种下');
+    case 'must_plant': return pick('资源调配', '现在选一张手牌种下。', can, '种下', [], [], '', false, hintsOn);
     case 'milestone': {
       const pass = find((a) => a.type === 'milestone_pass').map((a) => button(a, '这轮先不占'))[0] ?? null;
       const s: Sheet = { sel: { options: can.filter((a) => a.type === 'milestone'), picks: [] }, view: () => milestoneSheet(table!.view, s.sel!, pass) };
       return openSheet(s);
     }
     case 'trapianto':
-      return simple('有人要移栽你的植物', `<p>${playerName(v, p.from)}要用<b>${zh(p.own)}</b>（${kinds(p.own)}）换走你的<b>${zh(p.theirs)}</b>（${kinds(p.theirs)}）。</p>`, respondButtons(legal));
+      return simple('有人要移栽你的植物', `<p>${playerName(v, p.from)}要用<b>${zh(p.own)}</b>（${kinds(p.own)}）换走你的<b>${zh(p.theirs)}</b>（${kinds(p.theirs)}）。</p>${legal.some((a) => a.type === 'respond' && a.with === 'protezione') ? `<p class="note">打出庇护：抵消移栽${v.ruleset.abilities.skills.protezione.gainCard ? `，并获得对方的这张牌（${zh(p.card)}）` : ''}。</p>` : ''}`, respondButtons(legal));
     case 'storm': {
-      const e = v.ruleset.events[v.currentEvent]!.effect;
-      if (e.type !== 'storm') return;
-      const list = can.filter((a) => a.type === 'discard' || a.type === 'lose_planted');
-      const ways = [list.some((a) => a.type === 'discard') ? `选${e.discard}张手牌弃掉` : '', list.some((a) => a.type === 'lose_planted') ? `选公园里的${e.or_lose_planted}张植物失去` : ''].filter(Boolean);
-      return pick('夏季暴风雨', `${ways.join('，或')}。`, list, '确认', respondButtons(legal));
+      const ways = [...new Set(legal.flatMap((a) => (a.type === 'storm_pay' ? [a.discard.length] : [])))].sort((a, b) => b - a);
+      const exempt = find((a) => a.type === 'respond').map((a) => button(a, ''))[0] ?? null;
+      return openSheet({ view: () => stormSheet(table!.view, ways, exempt) });
     }
     case 'event_bonus':
       return simple('获得事件积分', `<p>要发动专属技能吗？${v.ruleset.parks[v.players[ME]!.park]!.ability}。整局一次。</p>`,
@@ -308,7 +312,7 @@ function dock(): { prompt: string; buttons: Button[]; active: boolean } {
   if (table!.over) return { prompt: '对局结束', active: true, buttons: tutorial() ? [] : [{ label: '查看得分', act: 'result', primary: true }, { label: '再来一局', act: 'again' }] };
   if (v.pending?.type === 'opening' && v.waiting.includes(ME)) return { prompt: '开局种植：点一张手牌种下', active: true, buttons: [] };
   if (v.pending && v.waiting.includes(ME)) {
-    if (forced(legal)) return { prompt: v.pending.type === 'call' ? `你没有带${ATTR[v.pending.want].zh}的牌，跳过` : '你没有可用的庇护', active: false, buttons: [] };
+    if (forced(legal)) return { prompt: v.pending.type === 'call' ? `你没有带${ATTR[v.pending.want].zh}的牌，跳过` : v.pending.type === 'storm' ? '暴风雨：你没有手牌，只能扣分' : '你没有可用的庇护', active: false, buttons: [] };
     return { prompt: '轮到你决定', active: true, buttons: [{ label: '作出选择', act: 'decide', primary: true, disabled: can.length === 0 }] };
   }
   const others = v.waiting.filter((i) => i !== ME && i >= 0);
@@ -361,15 +365,16 @@ function openCard(zone: string, id: CardId): void {
     const full = freeSlots(v) < 1;
     const skill = skillText(v.ruleset, p.skill).zh;
     const skillTaken = me.placed.some((x) => x.use === 'skill');
-    const canSkill = p.skill !== 'protezione' && (!skillTaken || full);
+    const noTarget = p.skill === 'trapianto' && !canTransplant(v.ruleset, v.players, ME);
+    const canSkill = p.skill !== 'protezione' && !noTarget && (!skillTaken || full);
     const t = tutorial();
     const locked = (use: 'plant' | 'skill'): boolean => !!t && !t.allows({ type: 'place', card: id, use });
     buttons.push({ label: USE.plant, act: `place|plant|${id}`, primary: true, disabled: locked('plant') }, { label: USE.skill, act: `place|skill|${id}`, primary: canSkill, disabled: !canSkill || locked('skill') });
-    note = p.skill === 'protezione' ? '庇护不能竖放。留在手里，被影响时才能打出。' : !canSkill ? '已经竖放了一张，多扣的须横放。' : `竖放后，亮牌时发动${skill}，这张牌弃掉。`;
+    note = p.skill === 'protezione' ? '庇护不能竖放。留在手里，有人移栽你的植物时才能打出。' : noTarget ? '现在没有可以移栽的植物，不能竖放。' : !canSkill ? '已经竖放了一张，多扣的须横放。' : `竖放后，亮牌时发动${skill}，这张牌弃掉。`;
     if (full) note += ` 会替换已扣下的${v.ruleset.cards[me.placed.at(-1)!.card!]!.zh}。`;
   }
   const where = { hand: '你的手牌', nursery: '苗圃', discard: '弃牌堆', other: '对方公开的牌' }[zone] ?? '';
-  openSheet({ view: () => cardSheet(v, id, where, [...buttons, { label: '关闭', act: 'close' }], note) });
+  openSheet({ view: () => cardSheet(v, id, where, [...buttons, { label: '关闭', act: 'close' }], note, zone === 'hand' && hintsOn) });
 }
 
 function openAbility(): void {
@@ -392,10 +397,12 @@ function openCall(card = ''): void {
 function render(): void {
   if (!table) return;
   const d = dock();
+  // 两项目标刚都满时，自动展开一次提示区
+  if (!goalsShown && table.view.phase !== 'opening' && goalsDone(table.view)) goalsShown = hintsOpen = true;
   const main = app.querySelector('.table');
   const keep = [main?.scrollTop ?? 0, app.querySelector('.hand')?.scrollLeft ?? 0, app.querySelector('.hand')?.scrollTop ?? 0] as const;
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.act;
-  app.innerHTML = renderGame({ view: table.view, ...d, messages: table.messages.map((m) => m.text), speed: SPEEDS[speed]![0], tutor: sheet ? null : tip(), tutorial: !!tutorial() });
+  app.innerHTML = renderGame({ view: table.view, ...d, messages: table.messages.map((m) => m.text), speed: SPEEDS[speed]![0], tutor: sheet ? null : tip(), tutorial: !!tutorial(), hints: !hintsOn || tutorial() ? 'off' : hintsOpen ? 'open' : 'closed' });
   if (main) app.querySelector('.table')!.scrollTop = keep[0];
   const hand = app.querySelector('.hand')!;
   hand.scrollLeft = keep[1];
@@ -443,6 +450,21 @@ function drawSheet(): void {
   highlight();
 }
 
+/** 图标的一句话说明，点任意处消失。 */
+function showTip(text: string): void {
+  hideTip();
+  const el = document.createElement('div');
+  el.className = 'tipbox';
+  el.setAttribute('role', 'status');
+  el.textContent = text;
+  (dlg.open ? dlg : document.body).append(el); // 弹层打开时，外面的内容会被遮住
+}
+function hideTip(): boolean {
+  const old = document.querySelector('.tipbox');
+  old?.remove();
+  return !!old;
+}
+
 function closeSheet(): void {
   sheet = null;
   if (dlg.open) dlg.close();
@@ -474,7 +496,8 @@ document.addEventListener('pointerdown', () => { pressing = true; });
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => setTimeout(() => { pressing = false; }));
 
 document.addEventListener('click', (ev) => {
-  if (ev.target === dlg) return dismiss();
+  const tipped = hideTip();
+  if (ev.target === dlg) return tipped ? undefined : dismiss();
   const el = (ev.target as Element).closest<HTMLElement>('[data-act]');
   if (!el || el.matches(':disabled')) return;
   const [cmd = '', a = '', b = ''] = el.dataset.act!.split('|');
@@ -485,6 +508,7 @@ document.addEventListener('click', (ev) => {
     case 'rules': return openRules();
     case 'print': printArea.innerHTML = rulebook(createRuleset()); return window.print();
     case 'toc': return document.getElementById(`rule-${a}`)?.scrollIntoView({ block: 'start' });
+    case 'tip': return showTip(tipText(createRuleset(), a, b));
     case 'help': return openSheet({ view: () => helpSheet(createRuleset()) });
     case 'tutorial': {
       const at = table ? 0 : Number(load('tut') ?? 0);
@@ -509,8 +533,10 @@ document.addEventListener('click', (ev) => {
     case 'close': return dismiss();
     case 'menu': return openSheet({ view: () => ({
       title: '菜单', body: tutorial() ? '<p>退出后，下次可以接着看。</p>' : '<p>进度会自动保存，离开后可以继续。</p>',
-      buttons: [{ label: '继续玩', act: 'close', primary: true }, { label: '回到首页', act: 'home' }, { label: '规则书', act: 'rules' }, { label: '关于', act: 'about' }],
+      buttons: [{ label: '继续玩', act: 'close', primary: true }, { label: '回到首页', act: 'home' }, ...(tutorial() ? [] : [{ label: `得分提示：${hintsOn ? '开' : '关'}`, act: 'hints-set' }]), { label: '规则书', act: 'rules' }, { label: '关于', act: 'about' }],
     }) });
+    case 'hints-set': save('hints', (hintsOn = !hintsOn)); return drawSheet();
+    case 'hints': hintsOpen = !hintsOpen; return render();
     case 'speed': speed = (speed + 1) % SPEEDS.length; save('speed', speed); render(); return schedule();
   }
   if (!table || !v) return;
@@ -541,6 +567,11 @@ document.addEventListener('click', (ev) => {
     case 'do': return table.legal[Number(a)] && act(table.legal[Number(a)]!);
     case 'decide': return decide();
     case 'ability': return openAbility();
+    case 'storm': {
+      const list = options().filter((x) => x.type === 'storm_pay' && x.discard.length === Number(a));
+      if (list.length === 1) return act(list[0]!);
+      return pick('夏季暴风雨', `选${a}张手牌弃掉。`, list, '弃掉', [{ label: '换一种付法', act: 'decide' }]);
+    }
     case 'call': return openCall(a);
     case 'exchange': {
       const list = options().filter((x) => x.type === 'exchange');

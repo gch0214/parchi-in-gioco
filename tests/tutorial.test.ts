@@ -17,8 +17,8 @@ test('教程走完整局：每个规定动作都合法，最终正好11分', () 
   expect(t.over).toBe(true);
   const me = t.view.players[0]!;
   const s = scoreOf(t.view.ruleset, me, me.handCount);
-  expect(s).toMatchObject({ planted: 3, milestones: 0, events: 4, hand: 0, total: 11 });
-  expect(s.goals.map((g) => [g.attribute, g.points])).toEqual([['bosco', 3], ['habitat', 1]]);
+  expect(s).toMatchObject({ planted: 3, milestones: 0, events: 4, hand: 1, total: 11 });
+  expect(s.goals.map((g) => [g.attribute, g.points])).toEqual([['bosco', 2], ['habitat', 1]]);
   expect(me.milestones).toEqual({ bosco: 'ability', habitat: 'ability' });
   expect(t.view.players.slice(1).every((p) => Object.keys(p.milestones).length === 0)).toBe(true);
   expect(t.result!.winners).toEqual([0]);

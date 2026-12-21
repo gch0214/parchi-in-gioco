@@ -90,13 +90,23 @@ test('水系连通：苗圃交换最多两张，暂停时恢复为一张', () =>
   expect(sizes(setup({ ...o, planted: [['salice'], [], []] }))).toBe(1);
 });
 
-test('浓荫庇护：不能被移栽，不受暴风雨影响', () => {
-  const o = { parks: base, planted: [['farnia'], ['acero', 'tiglio'], ['cedro']], milestones: [{}, { ombra: 'ability' as const }, {}] };
-  const s = reveal(setup({ ...o, hands: [['robinia']] }), { 0: ['robinia#1:skill'] }).state;
-  expect(legalActions(s, 0).flatMap((a) => (a.type === 'skill' && a.skill === 'trapianto' ? [a.target] : []))).toEqual([2]);
-  const storm = resolve(setup({ ...o, event: 'temporale' }));
-  expect(storm.events).toContainEqual({ type: 'perk', player: 1, attribute: 'ombra' });
-  expect(storm.state.pending).toEqual({ type: 'storm', queue: [0, 2] });
+test('浓荫庇护：生效时整座公园都不能被移栽，暂停时都可以；没有目标时移栽不能竖放', () => {
+  const targets = (planted: string[]) => {
+    const s = setup({ parks: base, hands: [['robinia']], planted: [['farnia'], planted, ['cedro']], milestones: [{}, { ombra: 'ability' }, {}] });
+    return legalActions(reveal(s, { 0: ['robinia#1:skill'] }).state, 0).flatMap((a) => (a.type === 'skill' && a.skill === 'trapianto' ? [a.theirs] : []));
+  };
+  expect(targets(['acero', 'tiglio', 'olmo'])).toEqual(['cedro#1']);
+  expect(targets(['acero', 'olmo'])).toEqual(['acero#1', 'olmo#1', 'cedro#1']);
+
+  const o = { parks: base, hands: [['robinia']], phase: 'commit' as const, milestones: [{}, { ombra: 'ability' as const }, {}] };
+  const uses = (planted: string[][]) => legalActions(setup({ ...o, planted }), 0).flatMap((a) => (a.type === 'place' ? [a.use] : []));
+  expect(uses([['farnia'], ['acero', 'tiglio'], []])).toEqual(['plant']);
+  expect(uses([[], ['acero'], ['cedro']])).toEqual(['plant']);
+  expect(uses([['farnia'], ['acero', 'tiglio'], ['cedro']])).toEqual(['plant', 'skill']);
+  // 扣下之后失去所有目标：弃掉，没有效果
+  const lost = reveal(setup({ ...o, planted: [['farnia'], ['acero', 'tiglio'], []] }), { 0: ['robinia#1:skill'] });
+  expect(lost.events).toContainEqual({ type: 'skill_failed', player: 0, skill: 'trapianto', card: 'robinia#1', reason: 'no_target' });
+  expect(lost.state.discard).toEqual(['robinia#1']);
 });
 
 test('城市名片：每轮可成交两次，但只能喊价一次', () => {
@@ -115,6 +125,7 @@ test('快速恢复：技能结算后抽牌，庇护和被抵消的技能同样�
     [0, { type: 'skill', skill: 'trapianto', own: 'betulla#1', target: 1, theirs: 'pino_nero#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }]);
   expect(r.events.filter((e) => e.type === 'perk')).toEqual([{ type: 'perk', player: 1, attribute: 'pioniere' }, { type: 'perk', player: 0, attribute: 'pioniere' }]);
   expect(r.state.players[0]!.hand).toHaveLength(1);
+  expect(r.state.players[1]!.hand).toContain('robinia#1');
   const failed = reveal(setup({ ...o, hands: [['frassino']] }), { 0: ['frassino#1:skill'] });
   expect(failed.events.map((e) => e.type)).not.toContain('perk');
 });

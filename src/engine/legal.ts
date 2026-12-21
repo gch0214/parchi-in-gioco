@@ -1,6 +1,6 @@
 import { activePerk, qualified, slotsLeft } from './milestones.ts';
 import { ATTRIBUTES } from './ruleset.ts';
-import type { Action, CardId, EventId, GameState, PlayerId } from './types.ts';
+import type { Action, CardId, EventId, GameState, PlayerId, PlayerState, Ruleset } from './types.ts';
 
 /** 系统推进（亮牌、结算事件、进入下一轮）时使用的“玩家”编号。 */
 export const SYSTEM: PlayerId = -1;
@@ -128,6 +128,11 @@ function tradeActions(s: GameState, player: PlayerId): Action[] {
   return out;
 }
 
+/** 移栽此刻有没有目标：自己和某位没有“浓荫庇护”的对手，都至少种有一张。只看公开信息。 */
+export function canTransplant(rs: Ruleset, players: readonly { planted: readonly CardId[]; milestones: PlayerState['milestones'] }[], player: PlayerId): boolean {
+  return players[player]!.planted.length > 0 && players.some((q, i) => i !== player && q.planted.length > 0 && !activePerk(rs, q, 'shelter'));
+}
+
 /** 可扣 1 + extraPlants 张，其中至多一张竖放（技能），其余横放。 */
 function commitActions(s: GameState, player: PlayerId): Action[] {
   const me = s.players[player]!;
@@ -135,11 +140,13 @@ function commitActions(s: GameState, player: PlayerId): Action[] {
   const out: Action[] = [];
   const free = 1 + me.extraPlants - me.placed.length;
   if (free > 0) {
+    // 移栽要有目标才能竖放：按此刻公开的植物判断
+    const transplantable = canTransplant(s.ruleset, s.players, player);
     const skillFree = !me.placed.some((p) => p.use === 'skill');
     for (const card of me.hand) {
       out.push({ type: 'place', card, use: 'plant' });
       const skill = cards[card]!.skill;
-      if (skillFree && skill !== 'protezione' && abilities.skills[skill].enabled) out.push({ type: 'place', card, use: 'skill' });
+      if (skillFree && skill !== 'protezione' && abilities.skills[skill].enabled && (skill !== 'trapianto' || transplantable)) out.push({ type: 'place', card, use: 'skill' });
     }
   }
   for (const p of me.placed) out.push({ type: 'unplace', card: p.card });
@@ -175,13 +182,20 @@ function skillActions(s: GameState, player: PlayerId): Action[] {
           : me.planted.flatMap((own) => other.planted.map((theirs): Action => ({ type: 'skill', skill: 'trapianto', own, target, theirs }))));
     case 'scambio':
       // “最多两张”：可以一张都不换，直接种植
-      return me.hand.length === 0 ? []
-        : swaps(me.hand, s.nursery, s.ruleset.abilities.skills.scambio.maxCards ?? 0, 0).map((x) => ({ type: 'skill', skill: 'scambio', ...x }));
+      return swaps(me.hand, s.nursery, s.ruleset.abilities.skills.scambio.maxCards ?? 0, 0)
+        .filter((x) => x.take.length > 0 || me.hand.some((c) => !me.fresh.includes(c)))
+        .map((x) => ({ type: 'skill', skill: 'scambio', ...x }));
     case 'protezione':
       return [];
   }
 }
 
+/** Parco delle Cave 的专属技能还没用。 */
+function canExempt(s: GameState, me: PlayerState): boolean {
+  return !me.abilityUsed && s.ruleset.abilities.parks[me.park]?.type === 'block';
+}
+
+/** 抵消移栽的办法。 */
 function blockActions(s: GameState, player: PlayerId): Action[] {
   const me = s.players[player]!;
   const { abilities, cards } = s.ruleset;
@@ -189,7 +203,7 @@ function blockActions(s: GameState, player: PlayerId): Action[] {
   if (abilities.skills.protezione.enabled) for (const card of me.hand) {
     if (cards[card]!.skill === 'protezione') out.push({ type: 'respond', with: 'protezione', card });
   }
-  if (!me.abilityUsed && abilities.parks[me.park]?.type === 'block') out.push({ type: 'respond', with: 'ability' });
+  if (canExempt(s, me)) out.push({ type: 'respond', with: 'ability' });
   return out;
 }
 
@@ -214,7 +228,7 @@ function pendingActions(s: GameState, player: PlayerId): Action[] {
       return options.length ? [...options, { type: 'skip_skill' }] : [];
     }
     case 'must_plant':
-      return me.hand.map((card) => ({ type: 'plant', card }));
+      return me.hand.filter((c) => !me.fresh.includes(c)).map((card) => ({ type: 'plant', card }));
     case 'trapianto':
       return [{ type: 'respond', with: 'pass' }, ...blockActions(s, player)];
     case 'milestone':
@@ -224,11 +238,11 @@ function pendingActions(s: GameState, player: PlayerId): Action[] {
     case 'storm': {
       const e = s.ruleset.events[s.currentEvent]!.effect;
       if (e.type !== 'storm') throw new Error('事件与待决状态不符');
-      return [
-        ...combinations(me.hand, e.discard).map((cards): Action => ({ type: 'discard', cards })),
-        ...combinations(me.planted, e.or_lose_planted).map((cards): Action => ({ type: 'lose_planted', cards })),
-        ...blockActions(s, player),
-      ];
+      const most = Math.min(e.costs, me.hand.length);
+      const least = e.options.includes('lose_1_point') ? 0 : most;
+      const out: Action[] = [];
+      for (let k = most; k >= least; k--) for (const discard of combinations(me.hand, k)) out.push({ type: 'storm_pay', discard });
+      return canExempt(s, me) ? [...out, { type: 'respond', with: 'ability' }] : out;
     }
   }
 }

@@ -7,7 +7,7 @@ export const ATTR: Record<Attribute, { zh: string; it: string }> = {
 
 export function skillText(rs: Ruleset, id: SkillId): { zh: string; it: string; text: string } {
   const all: Record<SkillId, { zh: string; it: string; text: string }> = {
-    protezione: { zh: '庇护', it: 'Protezione', text: '从手牌打出，抵消一次针对自己的暴风雨或移栽。不能竖放，已扣下的也不能用来抵消。' },
+    protezione: { zh: '庇护', it: 'Protezione', text: `从手牌打出，抵消一次针对自己的移栽${rs.abilities.skills.protezione.gainCard ? '，并获得对方的这张移栽牌（下一轮起才能扣下）' : ''}。不能竖放，已扣下的也不能用来抵消。` },
     propagazione: { zh: '育苗', it: 'Propagazione', text: '从苗圃取一张植物直接种下，苗圃随即补牌。' },
     trapianto: { zh: '移栽', it: 'Trapianto', text: '用自己一张已种植的植物，强制换走另一位玩家的一张。' },
     rigenerazione: { zh: '再生', it: 'Rigenerazione', text: '从弃牌堆选一张植物直接种下，不能选刚弃掉的这张。' },
@@ -22,11 +22,20 @@ export function perkText(rs: Ruleset, a: Attribute): { zh: string; text: string 
   return { zh: m.zh, text: m.text.replace(/\{(\w+)\}/g, (_, k: string) => String((m as unknown as Record<string, unknown>)[k])) };
 }
 
-export const STATUS: Record<MilestoneStatus, string> = { none: '未达标', points: '已拿分', active: '能力生效', paused: '能力暂停' };
+/** 点图标时弹出的一句话说明。kind：attr 属性和它的能力；skill 植物技能；park 专属技能。 */
+export function tipText(rs: Ruleset, kind: string, id: string): string {
+  if (kind === 'skill') return `${skillText(rs, id as SkillId).zh}：${skillText(rs, id as SkillId).text}`;
+  if (kind === 'park') return `专属技能（整局一次）：${rs.parks[id]!.ability}`;
+  if (kind === 'shield') return '浓荫庇护生效中：别人不能移栽这座公园的任何植物';
+  const a = id as Attribute;
+  return `${ATTR[a].zh}能力“${perkText(rs, a).zh}”：${perkText(rs, a).text}`;
+}
+
+export const STATUS: Record<MilestoneStatus, string> = { none: '未占领', points: '已拿分', active: '能力生效', paused: '能力暂停' };
 
 /** 能力发挥作用时的简短提示。 */
 const PERK_NOTE: Record<Attribute, string> = {
-  bosco: '多抽一张', acqua: '多换了一张', ombra: '不受暴风雨影响', ornamento: '完成第二次交易', pioniere: '抽一张牌', habitat: '比较时数量加1',
+  bosco: '多抽一张', acqua: '多换了一张', ombra: '不能被移栽', ornamento: '完成第二次交易', pioniere: '抽一张牌', habitat: '比较时数量加1',
 };
 
 export function effectText(e: EventEffect): string {
@@ -35,7 +44,7 @@ export function effectText(e: EventEffect): string {
     switch (e.type) {
       case 'most': return `${ATTR[e.attribute].zh}最多的公园得${e.points}分，并列都得`;
       case 'most_attribute_types': return `属性种类最多的公园得${e.points}分，并列都得`;
-      case 'storm': return `每人自选：弃${e.discard}张手牌，或失去${e.or_lose_planted}张已种植的植物。可用庇护或遮荫能力免除`;
+      case 'storm': return `每人付${e.costs}份代价，每份任选：弃1张手牌，或扣1分事件积分。同时秘密选择，一起公开`;
       case 'extra_plant': return `本轮每人可多扣${e.cards}张手牌用于种植，须横放`;
       case 'pass_left_random': return `轮末每人随机抽${e.cards}张手牌，同时传给左侧玩家`;
     }
@@ -85,10 +94,13 @@ export function eventText(v: PlayerView, e: GameEvent): string | null {
     case 'events_seen': return e.events ? `接下来的事件：${e.events.map((x) => rs.events[x]!.zh).join('、')}` : `${n(e.player)}查看了接下来的事件`;
     case 'trapianto_declared': return `${n(e.player)}想用移栽，以${c(e.own)}换${n(e.to)}的${c(e.theirs)}`;
     case 'trapianto_done': return `${n(e.player)}用移栽换走了${n(e.to)}的${c(e.theirs)}，留下${c(e.own)}`;
-    case 'blocked': return `${n(e.player)}${e.by === 'protezione' ? '用庇护' : '用专属技能'}抵消了${e.what === 'trapianto' ? '移栽' : '事件'}`;
+    case 'blocked': return `${n(e.player)}${e.by === 'protezione' ? '用庇护' : '用专属技能'}${e.what === 'trapianto' ? '抵消了移栽' : '免除了暴风雨'}${e.gained ? `，得到${c(e.gained)}` : ''}`;
     case 'points': return `${n(e.player)}${e.points > 0 ? '得' : '扣'}${Math.abs(e.points)}分${e.reason === 'ability' ? '（专属技能）' : ''}`;
     case 'discarded': return `${n(e.player)}弃掉${cs(e.cards)}`;
-    case 'lost_planted': return `${n(e.player)}失去${cs(e.cards)}`;
+    case 'storm_paid': {
+      const parts = [...(e.cards.length ? [`弃掉${cs(e.cards)}`] : []), ...(e.lost ? [`扣${e.lost}分`] : e.points ? ['事件积分已是0，不扣分'] : [])];
+      return `暴风雨：${n(e.player)}${parts.join('，') || '没有手牌可弃'}`;
+    }
     case 'passed_left': return `${n(e.player)}传给${n(e.to)}${e.cards ? cs(e.cards) : '一张牌'}`;
     case 'game_over': return '对局结束，计分';
   }

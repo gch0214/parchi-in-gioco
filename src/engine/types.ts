@@ -32,7 +32,7 @@ export interface Park {
 export type EventEffect = (
   | { type: 'most'; attribute: Attribute; points: number }
   | { type: 'most_attribute_types'; points: number }
-  | { type: 'storm'; discard: number; or_lose_planted: number }
+  | { type: 'storm'; costs: number; options: readonly ('discard_1' | 'lose_1_point')[] }
   | { type: 'extra_plant'; cards: number }
   | { type: 'pass_left_random'; cards: number }
 ) & { block_nursery_trade?: boolean };
@@ -62,6 +62,8 @@ export type MilestoneRule = { zh: string; text: string } & (
   | { type: 'trades'; trades: number }
   | { type: 'draw_after_skill'; cards: number }
   | { type: 'event_count'; plus: number }
+  /** 关闭这项能力，仅供开关对比。 */
+  | { type: 'none' }
 );
 
 /** data/config.json 的结构。 */
@@ -92,7 +94,8 @@ export interface Abilities {
   milestones: Record<Attribute, MilestoneRule>;
   /** 为 null 时该公园没有专属技能。 */
   parks: Record<ParkId, AbilityRule | null>;
-  skills: Record<SkillId, { enabled: boolean; maxCards?: number }>;
+  /** gainCard：庇护抵消移栽后，获得对方的那张移栽牌。 */
+  skills: Record<SkillId, { enabled: boolean; maxCards?: number; gainCard?: boolean }>;
   nurseryExchangeCards: number;
   durationMinutes: number[];
 }
@@ -129,6 +132,8 @@ export interface PlayerState {
   /** 发动 Portello 技能后，自己知道的后续事件（按公布顺序）。 */
   knownEvents: EventId[];
   // 以下每轮重置
+  /** 本轮用庇护得到的牌：下一轮才能种下或使用。 */
+  fresh: CardId[];
   /** 本轮已完成的玩家交易次数。 */
   trades: number;
   /** 本轮已用掉喊价机会。 */
@@ -165,10 +170,12 @@ export type Pending =
   /** 亮牌后结算技能；目标此时才选。 */
   | { type: 'skill'; player: PlayerId; skill: SkillId; card: CardId }
   | { type: 'must_plant'; player: PlayerId }
-  | { type: 'trapianto'; from: PlayerId; to: PlayerId; own: CardId; theirs: CardId }
+  /** card 是移栽牌本身，响应之前仍留在 from 的 placed 里。 */
+  | { type: 'trapianto'; from: PlayerId; to: PlayerId; card: CardId; own: CardId; theirs: CardId }
   /** 里程碑阶段：队首玩家可再占领 left 个。 */
   | { type: 'milestone'; queue: PlayerId[]; left: number }
-  | { type: 'storm'; queue: PlayerId[] }
+  /** 秘密付代价；chosen 在全部选完前保密。弃掉 discard，其余份数扣分；'exempt' 为免除。 */
+  | { type: 'storm'; queue: PlayerId[]; chosen: ({ discard: CardId[] } | 'exempt' | null)[] }
   | { type: 'event_bonus'; queue: PlayerId[] };
 
 /** 不需要玩家决定、由系统推进的一步。单独列出，方便界面控制节奏。 */
@@ -248,7 +255,8 @@ export type Action =
   | { type: 'respond'; with: 'pass' }
   | { type: 'respond'; with: 'protezione'; card: CardId }
   | { type: 'respond'; with: 'ability' }
-  | { type: 'lose_planted'; cards: CardId[] }
+  /** 暴风雨：弃掉这些手牌，不足的份数扣事件积分。 */
+  | { type: 'storm_pay'; discard: CardId[] }
   | { type: 'event_bonus'; use: boolean }
   /** 系统推进 next。 */
   | { type: 'advance' };
@@ -277,7 +285,8 @@ export type EventBody =
   | { type: 'ability_used'; player: PlayerId; park: ParkId }
   | { type: 'trapianto_declared'; player: PlayerId; to: PlayerId; own: CardId; theirs: CardId }
   | { type: 'trapianto_done'; player: PlayerId; to: PlayerId; own: CardId; theirs: CardId }
-  | { type: 'blocked'; player: PlayerId; by: 'protezione' | 'ability'; what: 'trapianto' | 'event' }
+  /** gained：庇护得到的移栽牌。 */
+  | { type: 'blocked'; player: PlayerId; by: 'protezione' | 'ability'; what: 'trapianto' | 'event'; gained?: CardId }
   | { type: 'milestone'; player: PlayerId; attribute: Attribute; choice: MilestoneChoice }
   /** 够格，但名额已被占满（每轮各报一次）。 */
   | { type: 'milestone_missed'; player: PlayerId; attribute: Attribute }
@@ -286,7 +295,8 @@ export type EventBody =
   | { type: 'perk'; player: PlayerId; attribute: Attribute }
   | { type: 'points'; player: PlayerId; points: number; reason: 'event' | 'ability' }
   | { type: 'discarded'; player: PlayerId; cards: CardId[] }
-  | { type: 'lost_planted'; player: PlayerId; cards: CardId[] }
+  /** 付了暴风雨的代价：弃掉 cards，另有 points 份选择扣分，实际扣了 lost 分。 */
+  | { type: 'storm_paid'; player: PlayerId; cards: CardId[]; points: number; lost: number }
   | { type: 'passed_left'; player: PlayerId; to: PlayerId; cards?: CardId[] }
   | { type: 'game_over' };
 

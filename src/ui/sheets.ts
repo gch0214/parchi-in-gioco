@@ -4,7 +4,8 @@ import {
   type Attribute, type CardId, type GameResult, type PlayerId, type PlayerView, type Ruleset,
 } from '../engine/index.ts';
 import { button, card, goalRows, placed, states, type Button } from './render.ts';
-import { chip, goalText, SKILLS, slotText } from './rulebook.ts';
+import { plantPreview } from './hints.ts';
+import { chip, goalText, SKILLS, slotText, tipChip } from './rulebook.ts';
 import { complete, milestoneToken, pickable, playerToken, wantToken, type Selection } from './select.ts';
 import { ATTR, effectText, perkText, playerName, skillText, STATUS } from './text.ts';
 
@@ -17,7 +18,7 @@ export function sheetHtml(s: SheetView, tip = ''): string {
 
 // ---------- 看牌 ----------
 
-export function cardSheet(v: PlayerView, id: CardId, where: string, buttons: Button[], note = ''): SheetView {
+export function cardSheet(v: PlayerView, id: CardId, where: string, buttons: Button[], note = '', preview = false): SheetView {
   const p = v.ruleset.cards[id]!;
   const me = v.players[v.me]!;
   const sk = skillText(v.ruleset, p.skill);
@@ -28,8 +29,9 @@ export function cardSheet(v: PlayerView, id: CardId, where: string, buttons: But
     body: `<p class="where">${where}</p>
       <ul class="big">${p.attributes.map((a) => {
         const n = countAttribute(v.ruleset, me.planted, a);
-        return `<li>${chip(a, '', goals.includes(a))}<span>${own ? `你有${n}个` : `你现有${n}个，种下后${n + 1}个`}${goals.includes(a) ? '，是你的目标' : ''}</span></li>`;
+        return `<li>${tipChip(a, '', goals.includes(a))}<span>${own ? `你有${n}个` : `你现有${n}个，种下后${n + 1}个`}${goals.includes(a) ? '，是你的目标' : ''}</span></li>`;
       }).join('')}</ul>
+      ${preview ? `<p class="note"><b>种下它：</b>${plantPreview(v, id)}</p>` : ''}
       <p><b>技能：${sk.zh} ${sk.it}</b><br>${sk.text}</p>${note ? `<p class="note">${note}</p>` : ''}`,
     buttons,
   };
@@ -46,7 +48,7 @@ export function groupOf(v: PlayerView, token: string): string {
   return `park${v.players.findIndex((p) => p.planted.includes(token))}`;
 }
 
-export function pickSheet(v: PlayerView, title: string, prompt: string, sel: Selection, opts: { confirm: string; extra?: Button[]; intro?: string; /** 不能选的手牌也列出，但变灰。 */ dim?: boolean }): SheetView {
+export function pickSheet(v: PlayerView, title: string, prompt: string, sel: Selection, opts: { confirm: string; extra?: Button[]; intro?: string; /** 不能选的手牌也列出，但变灰。 */ dim?: boolean; /** 选中后显示种下它的变化。 */ preview?: boolean }): SheetView {
   const can = pickable(sel);
   const cards = (label: string, ids: readonly CardId[]): string => {
     const xs = ids.filter((c) => can.has(c));
@@ -61,6 +63,7 @@ export function pickSheet(v: PlayerView, title: string, prompt: string, sel: Sel
       ${offers.length ? `<h3>收到的响应</h3><div class="grid">${offers.map((o) => `<div class="offer">${card(v, o.give, `tok|${playerToken(o.player)}`, { picked: sel.picks.includes(playerToken(o.player)) })}<small>${playerName(v, o.player)}</small></div>`).join('')}</div>` : ''}
       ${opts.dim ? `<h3>你的手牌</h3><div class="grid fits">${v.hand.map((c) => card(v, c, `tok|${c}`, { picked: sel.picks.includes(c), disabled: !can.has(c) })).join('')}</div>` : cards('你的手牌', v.hand)}
       ${wants.length ? `<h3>想要的属性</h3><div class="opts tight">${wants.map((a) => opt(wantToken(a), chip(a, '', v.ruleset.parks[v.players[v.me]!.park]!.goals.includes(a)))).join('')}</div>` : ''}
+      ${opts.preview && sel.picks.length === 1 ? `<p class="note"><b>种下它：</b>${plantPreview(v, sel.picks[0]!)}</p>` : ''}
       ${cards('苗圃', v.nursery)}${cards('弃牌堆', v.discard)}${cards('你的公园', v.players[v.me]!.planted)}
       ${v.players.map((p, i) => (i === v.me ? '' : cards(v.ruleset.parks[p.park]!.name, p.planted))).join('')}`,
     buttons: [{ label: opts.confirm, act: 'confirm', primary: true, disabled: !complete(sel) }, ...(opts.extra ?? [])],
@@ -108,9 +111,32 @@ export function boardSheet(v: PlayerView): SheetView {
       <ul class="lines">${ATTRIBUTES.map((a) => {
         const left = slotsLeft(rs, v.players, a);
         const who = v.players.flatMap((p, i) => (p.milestones[a] ? [`${playerName(v, i)}（${STATUS[milestoneStatus(rs, p, a)]}）`] : []));
-        return `<li>${chip(a)} <b>${left ? `剩${left}个名额` : '名额已满'}</b>${who.length ? `<br>${who.join('、')}` : ''}<br>${perkText(rs, a).zh}：${perkText(rs, a).text}</li>`;
+        return `<li>${tipChip(a)} <b>${left ? `剩${left}个名额` : '名额已满'}</b>${who.length ? `<br>${who.join('、')}` : ''}<br>${perkText(rs, a).zh}：${perkText(rs, a).text}</li>`;
       }).join('')}</ul>`,
     buttons: [{ label: '关闭', act: 'close', primary: true }],
+  };
+}
+
+// ---------- 暴风雨 ----------
+
+/** 列出可用的付法，以及付完后的手牌数和积分。 */
+export function stormSheet(v: PlayerView, ways: readonly number[], exempt: Button | null): SheetView {
+  const e = v.ruleset.events[v.currentEvent]!.effect;
+  const costs = e.type === 'storm' ? e.costs : 0;
+  const me = v.players[v.me]!;
+  const points = me.eventPoints;
+  const row = (act: string, title: string, hand: number, left: number): string =>
+    `<button type="button" class="opt pay" data-act="${act}"><b>${title}</b><span>手牌 ${v.hand.length}→${hand}张　事件积分 ${points}→${left}分</span></button>`;
+  return {
+    title: '夏季暴风雨',
+    body: `<p>要付${costs}份代价：每份弃1张手牌，或扣1分事件积分。大家同时秘密选择，选好后一起公开。</p>
+      <div class="opts">${ways.map((k) => {
+        const lose = costs - k;
+        const title = [k ? `弃${k}张手牌` : '', lose ? `扣${lose}分` : ''].filter(Boolean).join('，');
+        return row(`storm|${k}`, title, v.hand.length - k, Math.max(0, points - lose));
+      }).join('')}${exempt ? row(exempt.act, '用专属技能免除全部代价', v.hand.length, points) : ''}</div>
+      ${points < costs && ways.some((k) => costs - k > points) ? '<p class="note">事件积分最多扣到0，不会变成负数。</p>' : ''}`,
+    buttons: [],
   };
 }
 

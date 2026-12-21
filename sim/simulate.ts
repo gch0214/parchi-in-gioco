@@ -76,7 +76,7 @@ export function baselineOverrides(rs: Ruleset): RulesetOverrides {
       skills: Object.fromEntries(Object.keys(rs.abilities.skills).map((k) => [k, { enabled: false }])),
       parks: Object.fromEntries(Object.keys(rs.parks).map((k) => [k, null])),
     },
-    eventEffects: { temporale: { type: 'storm', discard: 1, or_lose_planted: 99 } },
+    eventEffects: { temporale: { type: 'storm', costs: 1, options: ['discard_1'] } },
   };
 }
 

@@ -3,7 +3,7 @@ import {
   applyAction, createRuleset, gameResult, legalActions, newGame, redactEvent, seedToState, shuffled, SYSTEM, viewFor, waitingFor,
   type Action, type GameEvent, type GameResult, type GameState, type LogEntry, type NewGameOptions, type PlayerId, type PlayerView,
 } from '../engine/index.ts';
-import { chooseAction, takeTurns, type Style } from '../ai/index.ts';
+import { chooseAction, takeTurns } from '../ai/index.ts';
 import { eventText } from './text.ts';
 
 export const ME = 0;
@@ -13,7 +13,7 @@ export interface GameSetup {
   seed: string;
   /** 空字符串表示随机。 */
   park: string;
-  style: Exclude<Style, 'greedy'>;
+  style: 'easy' | 'full';
 }
 
 export interface Saved { setup: GameSetup; log: LogEntry[] }
@@ -65,7 +65,7 @@ export class Table {
       this.messages.push({ round: v.round, text });
       if (e.type === 'perk' && e.player === ME) this.notices.push(text.replace('你的', ''));
       // 直接影响真人的结果也提示一下
-      if ((e.type === 'points' && e.player === ME) || (e.type === 'trapianto_done' && e.to === ME)
+      if (((e.type === 'points' || e.type === 'storm_paid') && e.player === ME) || (e.type === 'trapianto_done' && e.to === ME)
         || (e.type === 'trade_done' && (e.player === ME || e.to === ME)) || (e.type === 'call_failed' && e.player === ME)) this.notices.push(text);
     }
   }

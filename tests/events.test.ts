@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { applyAction, legalActions, SYSTEM, waitingFor, type GameState } from '../src/engine/index.ts';
+import { applyAction, legalActions, SYSTEM, viewFor, waitingFor, type GameState } from '../src/engine/index.ts';
 import { advance, allCards, kinds, play, resolve, reveal, setup } from './helpers.ts';
 
 const points = (s: GameState) => s.players.map((p) => p.eventPoints);
@@ -16,25 +16,48 @@ test('属性种类最多', () => {
   expect(points(resolve(setup({ parks, event: 'verso_il_parco', planted })).state)).toEqual([0, 2, 0]);
 });
 
-test('暴风雨：自选弃2张手牌或失去一张植物；做不到的不能选；都做不到则无事', () => {
-  let s = resolve(setup({ parks: ['nord', 'forlanini', 'stella', 'sempione'], event: 'temporale', hands: [['farnia', 'olmo', 'tiglio'], ['tiglio'], ['farnia'], ['acero', 'olmo']], planted: [['cedro'], ['salice', 'cedro'], [], []] })).state;
-  expect(kinds(s, 0)).toEqual(['discard', 'lose_planted', 'respond_protezione']);
-  s = play(s, [0, { type: 'discard', cards: ['farnia#1', 'tiglio#1'] }]).state;
-  expect(kinds(s, 1)).toEqual(['lose_planted']);
-  s = play(s, [1, { type: 'lose_planted', cards: ['cedro#2'] }]).state;
-  expect(waitingFor(s)).toEqual([3]); // 玩家2两项都做不到
-  expect(kinds(s, 3)).toEqual(['discard', 'respond_protezione']);
-  s = play(s, [3, { type: 'discard', cards: ['acero#1', 'olmo#2'] }]).state;
-  expect(s.players.map((p) => p.hand.length)).toEqual([1, 1, 1, 0]);
-  expect(s.discard).toHaveLength(5);
-  expect(advance(s).state.round).toBe(2);
+const pay = (s: GameState, player: number) => legalActions(s, player).flatMap((a) => (a.type === 'storm_pay' ? [a.discard.length] : []));
+
+test('暴风雨：手牌0、1、2张及以上，分别有1、2、3种付法；庇护和遮荫能力都不能免除', () => {
+  const s = resolve(setup({
+    parks: ['nord', 'forlanini', 'stella', 'sempione'], event: 'temporale', start: 0,
+    hands: [[], ['platano'], ['farnia', 'olmo'], ['acero', 'tiglio', 'cedro']], planted: [[], [], [], ['platano', 'ippocastano']], milestones: [{}, {}, {}, { ombra: 'ability' }],
+  })).state;
+  expect(s.pending).toMatchObject({ type: 'storm', queue: [0, 1, 2, 3] });
+  const all: number[][] = [];
+  let t = s;
+  for (let i = 0; i < 4; i++) {
+    all.push([...new Set(pay(t, i))].sort());
+    expect(kinds(t, i)).toEqual(['storm_pay']);
+    t = play(t, [i, legalActions(t, i)[0]!]).state;
+  }
+  expect(all).toEqual([[0], [0, 1], [0, 1, 2], [0, 1, 2]]);
 });
 
-test('庇护与 Cave 技能都能抵消暴风雨', () => {
-  const s = resolve(setup({ parks: ['nord', 'cave', 'stella'], event: 'temporale', hands: [['platano', 'olmo', 'farnia'], ['tiglio', 'farnia'], []] })).state;
-  const end = play(s, [0, { type: 'respond', with: 'protezione', card: 'platano#1' }], [1, { type: 'respond', with: 'ability' }]).state;
-  expect(end.players.map((p) => p.hand.length)).toEqual([2, 2, 0]);
-  expect(end.players[1]!.abilityUsed).toBe(true);
+test('暴风雨：秘密选择，选完一起执行；扣分最多扣到0', () => {
+  const s = resolve(setup({ parks, event: 'temporale', hands: [['farnia', 'olmo'], ['tiglio'], ['acero', 'cedro', 'salice']] })).state;
+  [5, 1, 3].forEach((n, i) => (s.players[i]!.eventPoints = n));
+  const one = play(s, [0, { type: 'storm_pay', discard: ['farnia#1'] }]);
+  expect([one.events, one.state.players[0]!.hand.length, points(one.state)]).toEqual([[], 2, [5, 1, 3]]);
+  expect(viewFor(one.state, 1).pending).toMatchObject({ chosen: [null, null, null] });
+  expect(viewFor(one.state, 0).pending).toMatchObject({ chosen: [{ discard: ['farnia#1'] }, null, null] });
+  const end = play(one.state, [1, { type: 'storm_pay', discard: [] }], [2, { type: 'storm_pay', discard: ['acero#1', 'salice#1'] }]);
+  expect([points(end.state), end.state.players.map((p) => p.hand.length)]).toEqual([[4, 0, 3], [1, 1, 1]]);
+  expect(end.events).toContainEqual({ type: 'storm_paid', player: 1, cards: [], points: 2, lost: 1 });
+  expect(end.state.discard.toSorted()).toEqual(['acero#1', 'farnia#1', 'salice#1']);
+  expect(advance(end.state).state.round).toBe(2);
+});
+
+test('Cave 技能免除暴风雨的全部代价，整局一次', () => {
+  const s = resolve(setup({ parks: ['nord', 'cave', 'stella'], event: 'temporale', hands: [['olmo'], ['tiglio', 'farnia'], []] })).state;
+  s.players[1]!.eventPoints = 2;
+  const mid = play(s, [0, { type: 'storm_pay', discard: [] }]).state;
+  expect(kinds(mid, 1)).toEqual(['storm_pay', 'respond_ability']);
+  const end = play(mid, [1, { type: 'respond', with: 'ability' }], [2, { type: 'storm_pay', discard: [] }]).state;
+  expect([end.players[1]!.hand.length, end.players[1]!.eventPoints, end.players[1]!.abilityUsed]).toEqual([2, 2, true]);
+  const used = setup({ parks: ['cave', 'nord', 'stella'], event: 'temporale' });
+  used.players[0]!.abilityUsed = true;
+  expect(kinds(resolve(used).state, 0)).toEqual(['storm_pay']);
 });
 
 test('鼠鼠大迁徙：同时传给左侧，手牌数不变，空手者只收不传', () => {

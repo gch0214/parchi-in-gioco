@@ -13,6 +13,7 @@ export interface PublicPlayer {
   milestonePoints: number;
   abilityUsed: boolean;
   handCount: number;
+  fresh: readonly CardId[];
   trades: number;
   called: boolean;
   exchanged: boolean;
@@ -58,13 +59,14 @@ export function viewFor(s: GameState, me: PlayerId): PlayerView {
     next: s.next,
     startPlayer: s.phase === 'opening' ? null : s.startPlayer,
     pending: p?.type === 'call' || (p?.type === 'call_choice' && p.from !== me) ? { ...p, answers: p.answers.filter((o) => o.player === me) }
+      : p?.type === 'storm' ? { ...p, chosen: p.chosen.map((c, i) => (i === me ? c : null)) }
       : p?.type === 'opening' ? { ...p, chosen: p.chosen.map((c, i) => (i === me ? c : null)) } : p,
     hand: mine.hand,
     players: s.players.map((q, i) => ({
       park: q.park, planted: q.planted,
       placed: q.placed.map(({ use, card }) => ({ use, card: i === me || s.phase !== 'commit' ? card : null })),
       eventPoints: q.eventPoints, milestones: q.milestones, milestonePoints: q.milestonePoints, abilityUsed: q.abilityUsed,
-      handCount: q.hand.length, trades: q.trades, called: q.called, exchanged: q.exchanged, extraPlants: q.extraPlants,
+      handCount: q.hand.length, fresh: q.fresh, trades: q.trades, called: q.called, exchanged: q.exchanged, extraPlants: q.extraPlants,
       doneTrading: q.doneTrading, ready: q.ready,
     })),
     nursery: s.nursery,

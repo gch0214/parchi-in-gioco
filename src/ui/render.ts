@@ -1,10 +1,11 @@
 // 桌面渲染：只读 PlayerView，返回 HTML。弹层在 sheets.ts。
 import {
-  ATTRIBUTES, countAttribute, goalTop, milestoneStatus, scoreOf, slotsLeft,
+  activePerk, ATTRIBUTES, countAttribute, goalPoints, goalTop, milestoneStatus, scoreOf, slotsLeft,
   type CardId, type PlayerId, type PlayerView,
 } from '../engine/index.ts';
-import { icon } from './icons.ts';
-import { chip } from './rulebook.ts';
+import { goalsDone, hints } from './hints.ts';
+import { icon, SHIELD } from './icons.ts';
+import { chip, tipChip } from './rulebook.ts';
 import { TUTORIAL_STEPS } from './tutorial.ts';
 import { ATTR, effectText, shortName, skillText, STATUS, USE } from './text.ts';
 
@@ -21,6 +22,8 @@ export interface Screen {
   /** 弹层打开时，教程说明显示在弹层里。 */
   tutor: TutorTip | null;
   tutorial: boolean;
+  /** 得分提示区：off 为在设置中关闭。 */
+  hints: 'open' | 'closed' | 'off';
 }
 
 export function button(b: Button): string {
@@ -62,7 +65,8 @@ export function states(v: PlayerView, id: PlayerId, labels: boolean): string {
     const st = milestoneStatus(v.ruleset, p, a);
     const n = countAttribute(v.ruleset, p.planted, a);
     const goal = goals.includes(a);
-    return `<span class="st a-${a} st-${st}" role="img" aria-label="${ATTR[a].zh}${n}个，${STATUS[st]}${goal ? '，公园目标' : ''}">${icon(a)}${labels ? `<span>${ATTR[a].zh}</span>` : ''}<b>${n}</b>${goal ? '<em>★</em>' : ''}${labels ? `<small>${STATUS[st]}</small>` : mark[st] ? `<small>${mark[st]}</small>` : ''}</span>`;
+    const label = `${ATTR[a].zh}${n}个，${STATUS[st]}${goal ? '，公园目标' : ''}`;
+    return `<${labels ? `button type="button" data-act="tip|attr|${a}"` : 'span role="img"'} class="st a-${a} st-${st}" aria-label="${label}">${icon(a)}${labels ? `<span>${ATTR[a].zh}</span>` : ''}<b>${n}</b>${goal ? '<em>★</em>' : ''}${labels ? `<small>${STATUS[st]}</small>` : mark[st] ? `<small>${mark[st]}</small>` : ''}</${labels ? 'button' : 'span'}>`;
   }).join('')}</span>`;
 }
 
@@ -82,7 +86,7 @@ function seat(v: PlayerView, id: PlayerId): string {
   const info = v.ruleset.parks[p.park]!;
   const s = scoreOf(v.ruleset, p, p.handCount);
   return `<button class="seat s${id}${v.waiting.includes(id) ? ' acting' : ''}" data-act="seat|${id}" aria-label="查看${info.name}">
-    <span class="who"><b>${info.name}</b><strong>${s.total}<small>分</small></strong></span>
+    <span class="who"><b>${info.name}${activePerk(v.ruleset, p, 'shelter') ? SHIELD : ''}</b><strong>${s.total}<small>分</small></strong></span>
     ${states(v, id, false)}
     <span class="meta"><span>手牌${p.handCount}${p.abilityUsed ? ' · 技能已用' : ''}</span>${flags(v, id)}${placed(v, id)}</span>
     <span class="planted">${p.planted.map((c) => mini(v, c, id, false)).join('')}</span></button>`;
@@ -91,15 +95,28 @@ function seat(v: PlayerView, id: PlayerId): string {
 export function goalRows(v: PlayerView, id: PlayerId): string {
   const p = v.players[id]!;
   const top = goalTop(v.ruleset);
-  return scoreOf(v.ruleset, p, p.handCount).goals.map((g) => `<div class="goalrow">${chip(g.attribute)}<span class="pips" aria-hidden="true">${Array.from({ length: top }, (_, i) => `<i class="${i < g.count ? 'on' : ''}"></i>`).join('')}</span><span>${g.count}/${top}，得${g.points}分</span></div>`).join('');
+  // 每格下标出达到这一格的分数；与前一格相同的不标
+  const pip = (i: number, count: number): string => {
+    const pts = goalPoints(v.ruleset, i + 1);
+    return `<i class="${i < count ? 'on' : ''}">${pts > goalPoints(v.ruleset, i) ? `${pts}分` : ''}</i>`;
+  };
+  return scoreOf(v.ruleset, p, p.handCount).goals.map((g) => `<div class="goalrow">${tipChip(g.attribute)}<span class="pips" aria-hidden="true">${Array.from({ length: top }, (_, i) => pip(i, g.count)).join('')}</span><span>${g.count}个，${g.count >= top ? `<b>已完成</b> ${g.points}分` : `得${g.points}分`}</span></div>`).join('');
 }
 
-function own(v: PlayerView): string {
+function hintBox(v: PlayerView, state: Screen['hints']): string {
+  if (state === 'off') return '';
+  const list = hints(v);
+  if (list.length === 0) return '';
+  return `<div class="hints"><button type="button" data-act="hints" aria-expanded="${state === 'open'}">得分提示${goalsDone(v) ? '（目标已完成）' : ''}<span>${state === 'open' ? '收起' : '展开'}</span></button>${state === 'open' ? `<ul>${list.map((t) => `<li>${t}</li>`).join('')}</ul>` : ''}</div>`;
+}
+
+function own(v: PlayerView, hint: Screen['hints']): string {
   const p = v.players[v.me]!;
   const info = v.ruleset.parks[p.park]!;
   const s = scoreOf(v.ruleset, p, v.hand.length);
-  return `<section class="own"><header><div><h2>${info.name}</h2><p>你 · ${info.role}</p></div>${flags(v, v.me)}<strong class="score">${s.total}<small>分</small></strong></header>
+  return `<section class="own"><header><div><h2>${info.name}${activePerk(v.ruleset, p, 'shelter') ? `<button type="button" class="tipicon" data-act="tip|shield|">${SHIELD}</button>` : ''}</h2><p>你 · ${info.role}</p></div>${flags(v, v.me)}<strong class="score">${s.total}<small>分</small></strong></header>
     <div class="goals">${goalRows(v, v.me)}</div>
+    ${hintBox(v, hint)}
     ${states(v, v.me, true)}
     <p class="ability"><b>专属技能</b> ${info.ability}（${p.abilityUsed ? '已用' : `${info.when}，整局一次`}）</p>
     <div class="planted">${p.planted.map((c) => mini(v, c, v.me, true)).join('') || '<span class="empty">还没有植物</span>'}</div></section>`;
@@ -133,7 +150,7 @@ export function renderGame(s: Screen): string {
     <section class="nursery"><h3>苗圃 <small>牌堆${v.deckCount} · <button class="link" data-act="discards">弃牌堆${v.discard.length}</button></small></h3><div class="row">${v.nursery.map((c) => card(v, c, `card|nursery|${c}`)).join('') || '<span class="empty">开局后翻开</span>'}</div></section>
     ${board(v)}
     <div class="log" aria-hidden="true"><ul>${s.messages.slice(-30).reverse().map((m) => `<li>${m}</li>`).join('')}</ul></div>
-    ${own(v)}
+    ${own(v, s.hints)}
   </main>
   <footer class="dock${s.active ? ' active' : ''}">
     <div class="bar">${s.tutor ? tutorBar(s.tutor) : `<p class="prompt" role="status">${s.prompt}</p>`}${placed(v, v.me)}<div class="btns">${s.buttons.map(button).join('')}</div></div>

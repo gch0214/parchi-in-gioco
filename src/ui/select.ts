@@ -20,7 +20,8 @@ export function tokensOf(a: Action): string[] {
     case 'milestone': return [milestoneToken(a.attribute, a.choice)];
     case 'exchange': return [...a.give, ...a.take];
     case 'plant': case 'place': return [a.card];
-    case 'open': case 'discard': case 'lose_planted': return a.cards;
+    case 'open': case 'discard': return a.cards;
+    case 'storm_pay': return a.discard;
     case 'skill':
       if (a.skill === 'trapianto') return [a.own, a.theirs];
       return a.skill === 'scambio' ? [...a.give, ...a.take] : [a.take];

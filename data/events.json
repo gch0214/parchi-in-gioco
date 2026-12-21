@@ -1,6 +1,6 @@
 [
   {"id": "ondata_di_calore", "zh": "高温预警", "it": "Ondata di calore", "effect": {"type": "most", "attribute": "ombra", "points": 2}},
-  {"id": "temporale", "zh": "夏季暴风雨", "it": "Temporale estivo", "effect": {"type": "storm", "discard": 2, "or_lose_planted": 1}},
+  {"id": "temporale", "zh": "夏季暴风雨", "it": "Temporale estivo", "effect": {"type": "storm", "costs": 2, "options": ["discard_1", "lose_1_point"]}},
   {"id": "siccita", "zh": "持续干旱", "it": "Siccità", "effect": {"type": "most", "attribute": "acqua", "points": 2}},
   {"id": "migrazione", "zh": "候鸟迁徙", "it": "Migrazione", "effect": {"type": "most", "attribute": "habitat", "points": 2}},
   {"id": "lavori_pubblici", "zh": "市政施工", "it": "Lavori pubblici", "effect": {"type": "most", "attribute": "pioniere", "points": 2, "block_nursery_trade": true}},

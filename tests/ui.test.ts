@@ -1,10 +1,12 @@
 import { expect, test } from 'vitest';
-import { createRuleset, legalActions, nextInt, sameAction, seedToState, viewFor, type Action, type GameState } from '../src/engine/index.ts';
+import { ATTRIBUTES, createRuleset, legalActions, nextInt, sameAction, seedToState, viewFor, type Action, type GameState } from '../src/engine/index.ts';
 import { rulebook } from '../src/ui/rulebook.ts';
 import { complete, pickable, toggle, tokensOf, type Selection } from '../src/ui/select.ts';
 import { ME, Session, type GameSetup } from '../src/ui/session.ts';
-import { groupOf } from '../src/ui/sheets.ts';
-import { play, reveal, setup } from './helpers.ts';
+import { goalsDone, hints, plantPreview } from '../src/ui/hints.ts';
+import { groupOf, stormSheet } from '../src/ui/sheets.ts';
+import { tipText } from '../src/ui/text.ts';
+import { play, resolve, reveal, setup } from './helpers.ts';
 
 const base: GameSetup = { playerCount: 4, seed: 'x', park: 'cave', style: 'full' };
 
@@ -105,4 +107,31 @@ test('规则书写全了所有卡牌、技能和能力，且数值随配置变�
   for (const m of Object.values(rs.abilities.milestones)) expect(html).toContain(m.zh);
   expect(html).not.toMatch(/undefined|NaN|\[object|电脑|网页/);
   expect(rulebook(createRuleset({ config: { milestone_points: 7 } }))).toContain('立即得7分');
+});
+
+test('得分提示：最多三条，只说眼前的事实；种植预览写出目标变化', () => {
+  const s = setup({
+    parks: ['nord', 'sempione', 'stella', 'cave'], event: 'ondata_di_calore', hands: [['olmo'], ['farnia'], [], []],
+    planted: [['farnia', 'frassino', 'pino_nero', 'salice'], ['platano', 'cedro'], [], []], milestones: [{ bosco: 'points' }, { acqua: 'points' }, {}, {}],
+  });
+  const v = viewFor(s, 0);
+  expect(hints(v)).toEqual(['本轮比遮荫：你有0个，对手中最多的是2个', '森林再加1个，目标分从2分升到4分', '水岸再加1个可拿里程碑3分，还剩1个名额']);
+  expect(plantPreview(v, 'olmo#1')).toBe('植物＋1分，森林3→4（目标＋2分），栖息1→2（目标＋1分）');
+  // 对手的手牌怎么变，提示都一样
+  const t = structuredClone(s);
+  t.players[1]!.hand = [t.deck.pop()!];
+  expect(hints(viewFor(t, 0))).toEqual(hints(v));
+  expect(goalsDone(v)).toBe(false);
+  const full = setup({ parks: ['nord', 'sempione', 'stella'], planted: [['farnia', 'farnia', 'olmo', 'olmo'], [], []] });
+  expect(goalsDone(viewFor(full, 0))).toBe(true);
+});
+
+test('暴风雨弹层列出付法和付完后的手牌、积分；每个图标都有一句话说明', () => {
+  const s = resolve(setup({ parks: ['cave', 'nord', 'stella'], event: 'temporale', hands: [['olmo', 'farnia', 'cedro'], [], []] })).state;
+  s.players[0]!.eventPoints = 1;
+  const html = stormSheet(viewFor(s, 0), [2, 1, 0], { label: '', act: 'do|9' }).body;
+  for (const t of ['弃2张手牌', '手牌 3→1张　事件积分 1→1分', '弃1张手牌，扣1分', '手牌 3→2张　事件积分 1→0分', '扣2分', '手牌 3→3张　事件积分 1→0分', '用专属技能免除全部代价']) expect(html).toContain(t);
+  const rs = createRuleset();
+  expect(tipText(rs, 'attr', 'pioniere')).toBe('先锋能力“快速恢复”：每次用完植物技能，再抽1张牌');
+  for (const a of ATTRIBUTES) expect(tipText(rs, 'attr', a)).not.toMatch(/undefined|\{/);
 });

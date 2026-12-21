@@ -1,14 +1,15 @@
 import { expect, test } from 'vitest';
 import { chooseAction, type Style } from '../src/ai/index.ts';
+import { blockChance, makeContext } from '../src/ai/evaluate.ts';
 import { createRuleset, legalActions, viewFor, type Action, type GameState } from '../src/engine/index.ts';
 import { mergeReports, playGame, simulate } from '../sim/simulate.ts';
-import { play, reveal, setup } from './helpers.ts';
+import { play, resolve, reveal, setup } from './helpers.ts';
 
 const pick = (s: GameState, player = 0, style: Style = 'full', seed = 1) => chooseAction(viewFor(s, player), legalActions(s, player), style, { rng: seed });
 
 test('各档电脑玩家都能打完3–6人局，且同种子结果相同', () => {
   const ruleset = createRuleset();
-  for (const players of [3, 4, 5, 6]) for (const style of ['greedy', 'easy', 'full'] as const) for (let i = 0; i < 3; i++) {
+  for (const players of [3, 4, 5, 6]) for (const style of ['random', 'greedy', 'goal', 'develop', 'easy', 'full'] as const) for (let i = 0; i < 3; i++) {
     const o = { ruleset, players, style, seed: `t${i}` };
     const a = playGame(o);
     expect(a.phase).toBe('over');
@@ -98,4 +99,34 @@ test('模拟统计自洽，分片合并等于相加；指定公园每局都在�
   expect([m.games, m.players]).toEqual([40, 4]);
   expect(m.skills.propagazione).toBe(a.skills.propagazione + b.skills.propagazione);
   expect(simulate({ ...o, seed: 'a', park: 'cave' }).parks.cave!.games).toBe(20);
+});
+
+test('移栽前估算庇护风险：只看公开信息；庇护都露面后更愿意移栽', () => {
+  const s = setup({ parks: ['cave', 'nord', 'stella'], hands: [['robinia'], ['platano', 'acero', 'olmo'], []], planted: [['cedro'], ['farnia'], []] });
+  const risk = (t: GameState) => blockChance(makeContext(viewFor(t, 0)), 1);
+  const swapped = structuredClone(s);
+  swapped.players[1]!.hand = ['farnia#2', 'farnia#3', 'tiglio#1'];
+  swapped.deck = swapped.deck.filter((c) => !['farnia#2', 'farnia#3', 'tiglio#1'].includes(c)).concat(['platano#1', 'acero#1', 'olmo#1']);
+  expect(risk(swapped)).toBe(risk(s));
+  expect(risk(s)).toBeGreaterThan(0.3);
+  const seen = structuredClone(s);
+  const shields = (c: string) => /^(platano|acero|olmo|ippocastano)#/.test(c);
+  seen.discard = Object.keys(seen.ruleset.cards).filter(shields);
+  seen.deck = seen.deck.filter((c) => !shields(c));
+  seen.players[1]!.hand = ['tiglio#1', 'tiglio#2', 'tiglio#3'];
+  expect(risk(seen)).toBe(0);
+  expect(blockChance(makeContext(viewFor(s, 1)), 0)).toBeGreaterThan(0.7); // Cave 的专属技能还没用
+});
+
+test('暴风雨付法随局面变化', () => {
+  const choice = (hand: string[], points: number, round: number) => {
+    const s = resolve(setup({ parks: ['cave', 'sempione', 'stella'], round, event: 'temporale', hands: [hand, [], []], planted: [['farnia', 'ontano'], [], []] })).state;
+    s.players[0]!.abilityUsed = true;
+    s.players[0]!.eventPoints = points;
+    const a = pick(s);
+    return a.type === 'storm_pay' ? a.discard.length : -1;
+  };
+  expect(choice(['cedro', 'platano', 'taxodio'], 0, 2)).toBe(0); // 没有积分可扣，就不弃牌
+  const all = new Set([choice(['cedro', 'platano', 'taxodio'], 4, 6), choice(['taxodio', 'salice'], 4, 2), choice(['cedro', 'cedro', 'ginkgo', 'platano'], 4, 3), choice(['taxodio', 'cedro'], 4, 1)]);
+  expect(all.size).toBeGreaterThan(1);
 });

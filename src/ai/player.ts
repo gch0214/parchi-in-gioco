@@ -1,13 +1,20 @@
 import {
   activePerk, countAttribute, nextFloat, nextInt, qualified, scoreOf, slotsLeft, type Action, type Attribute, type CardId, type PlayerId, type PlayerView, type RngHolder, type SkillId,
 } from '../engine/index.ts';
-import { abilityValue, makeContext, plantedValue, positionValue, valuesAdding, waitValue, type Context } from './evaluate.ts';
+import { abilityValue, blockChance, makeContext, plantedValue, positionValue, valuesAdding, waitValue, type Context, type Weights } from './evaluate.ts';
 
 /**
- * full（普通）：始终选自己认为最好的。easy（轻松）：偶尔选次优的牌。
- * greedy：只种植、换苗圃和占里程碑，仅供模拟对照。
+ * full（均衡型，即“普通”）：综合所有得分来源、剩余轮数和手牌价值，始终选自己认为最好的。
+ * easy（“轻松”）：同上，偶尔选次优的牌。
+ * 以下只用于模拟对照。goal（目标型）：优先公园目标。develop（发展型）：优先占里程碑、拿能力。
+ * greedy：只种植、换苗圃和占里程碑。random（随机型）：随机选合法动作。
  */
-export type Style = 'greedy' | 'easy' | 'full';
+export type Style = 'random' | 'greedy' | 'goal' | 'develop' | 'easy' | 'full';
+
+const WEIGHTS: Partial<Record<Style, Weights>> = {
+  goal: { goal: 2, milestone: 0.2, event: 0.2, ability: 1 },
+  develop: { goal: 0.2, milestone: 2, event: 0.2, ability: 3 },
+};
 
 type Of<T extends Action['type']> = Extract<Action, { type: T }>;
 
@@ -16,6 +23,14 @@ const SLIPS = new Set<Action['type']>(['open', 'place', 'skill', 'plant', 'excha
 
 /** 从合法动作中选一个。只读取 view，因此无法偷看隐藏信息。 */
 export function chooseAction(view: PlayerView, legal: readonly Action[], style: Style, rng: RngHolder): Action {
+  if (style === 'random') {
+    // 先抽动作类型再抽动作，避免组合数多的动作淹没其他动作
+    const can = legal.filter((a) => a.type !== 'unplace' && a.type !== 'unready');
+    const types = [...new Set(can.map((a) => a.type))];
+    const type = types[nextInt(rng, types.length)];
+    const same = can.filter((a) => a.type === type);
+    return same[nextInt(rng, same.length)]!;
+  }
   const options = legal.filter((a) => {
     switch (a.type) {
       case 'unplace': case 'unready': return false;
@@ -25,7 +40,7 @@ export function chooseAction(view: PlayerView, legal: readonly Action[], style: 
     }
   });
   if (options.length === 1) return options[0]!;
-  const ctx = makeContext(view);
+  const ctx = makeContext(view, WEIGHTS[style]);
   const ranked = options.map((action) => ({ action, value: actionValue(ctx, action, style) }));
   const top = Math.max(...ranked.map((x) => x.value));
   let best = ranked.filter((x) => x.value > top - 1e-9);
@@ -106,7 +121,8 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       return positionValue(ctx, [...planted, a.card], without(hand, a.card));
     case 'milestone': {
       const c = view.ruleset.config;
-      const value = a.choice === 'points' ? c.milestone_points : abilityValue(ctx, a.attribute);
+      const value = a.choice === 'points' ? c.milestone_points : ctx.weights.ability * abilityValue(ctx, a.attribute);
+      if (style === 'develop') return value; // 能占就占
       return value - waitValue(ctx, a.attribute, countAttribute(view.ruleset, planted, a.attribute), unclaimed(ctx));
     }
     case 'milestone_pass':
@@ -136,13 +152,16 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       const p = view.pending!;
       if (a.with === 'pass') return positionValue(ctx, p.type === 'trapianto' ? [...without(planted, p.theirs), p.own] : planted, hand);
       return a.with === 'protezione'
-        ? positionValue(ctx, planted, without(hand, a.card)) + skillBonus(ctx, planted)
+        ? positionValue(ctx, planted, [...without(hand, a.card), ...(p.type === 'trapianto' && view.ruleset.abilities.skills.protezione.gainCard ? [p.card] : [])]) + skillBonus(ctx, planted)
         : positionValue(ctx, planted, hand) - reserve;
     }
     case 'discard':
       return finish(ctx, planted, without(hand, ...a.cards), slots);
-    case 'lose_planted':
-      return positionValue(ctx, without(planted, ...a.cards), hand);
+    case 'storm_pay': {
+      const e = view.ruleset.events[view.currentEvent]!.effect;
+      const costs = e.type === 'storm' ? e.costs - a.discard.length : 0;
+      return positionValue(ctx, planted, without(hand, ...a.discard)) - Math.min(costs, me.eventPoints);
+    }
     case 'event_bonus':
       return a.use ? 1 : 0; // 每次事件得分相同，等待没有好处
   }
@@ -178,7 +197,10 @@ function skillValue(ctx: Context, a: Of<'skill'>, planted: readonly CardId[], ha
       const mine = positionValue(ctx, [...without(planted, a.own), a.theirs], hand);
       const harm = plantedValue(ctx, other.park, other.planted, false)
         - plantedValue(ctx, other.park, [...without(other.planted, a.theirs), a.own], false);
-      return 0.8 * (mine + harm / (view.players.length - 1)) + 0.2 * positionValue(ctx, planted, hand) + skillBonus(ctx, planted);
+      // 被庇护挡下时，对方还会得到这张移栽牌
+      const blocked = blockChance(ctx, a.target);
+      const gift = view.ruleset.abilities.skills.protezione.gainCard ? 0.6 / (view.players.length - 1) : 0;
+      return (1 - blocked) * (mine + harm / (view.players.length - 1)) + blocked * (positionValue(ctx, planted, hand) - gift) + skillBonus(ctx, planted);
     }
   }
 }

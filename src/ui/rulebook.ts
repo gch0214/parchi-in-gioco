@@ -1,7 +1,12 @@
 // 完整规则书。网页内阅读与打印同用这一份；数值和卡牌内容都取自数据文件，不会与实际规则脱节。
-import { ATTRIBUTES, type Attribute, type Ruleset, type SkillId } from '../engine/index.ts';
+import { ATTRIBUTES, goalPoints, goalTop, type Attribute, type Ruleset, type SkillId } from '../engine/index.ts';
 import { icon } from './icons.ts';
 import { ATTR, effectText, perkText, skillText } from './text.ts';
+
+/** 可以点的属性标签：弹出这种属性对应能力的一句话说明。 */
+export function tipChip(a: Attribute, extra = '', goal = false): string {
+  return `<button type="button" class="chip a-${a}${goal ? ' goal' : ''}" data-act="tip|attr|${a}">${icon(a)}${ATTR[a].zh}${extra}</button>`;
+}
 
 export const SKILLS: readonly SkillId[] = ['protezione', 'propagazione', 'trapianto', 'rigenerazione', 'scambio'];
 
@@ -13,7 +18,7 @@ const table = (head: string[], rows: string[][]): string =>
   `<div class="scroll"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, i) => (i === 0 ? `<th scope="row">${c}</th>` : `<td>${c}</td>`)).join('')}</tr>`).join('')}</tbody></table></div>`;
 
 export function goalText(rs: Ruleset): string {
-  return Object.entries(rs.config.goal_points).map(([k, n]) => `${k}个得${n}分`).join('，');
+  return Object.entries(rs.config.goal_points).map(([k, n]) => `${k}个${Number(k) === goalTop(rs) ? '及以上' : ''}得${n}分`).join('，');
 }
 
 export function slotText(rs: Ruleset): string {
@@ -39,7 +44,9 @@ export function rulebook(rs: Ruleset): string {
   const slots = Math.max(...Object.values(c.milestone_slots));
   const total = Object.keys(rs.cards).length;
   const storm = events.find((e) => e.effect.type === 'storm')?.effect;
-  const [discard, lose] = storm?.type === 'storm' ? [storm.discard, storm.or_lose_planted] : [0, 0];
+  const costs = storm?.type === 'storm' ? storm.costs : 0;
+  const gain = rs.abilities.skills.protezione.gainCard === true;
+  const cave = parks.find((p) => rs.abilities.parks[p.id]?.type === 'block')?.name ?? '';
   const maxSwap = rs.abilities.skills.scambio.maxCards ?? 0;
   const attrs = (xs: readonly Attribute[]): string => `<span class="chips">${xs.map((a) => chip(a)).join('')}</span>`;
 
@@ -87,7 +94,9 @@ export function rulebook(rs: Ruleset): string {
     ['skills', '五种植物技能', `<p>竖放扣下的牌，亮牌后发动技能，结算后进入弃牌堆。庇护是例外：它只能从手牌打出。</p>
       ${table(['技能', '效果'], SKILLS.map((k) => [`${skillText(rs, k).zh}<br><small>${skillText(rs, k).it}</small>`, skillText(rs, k).text]))}
       <ul><li><b>没有目标：</b>轮到你时没有可选的目标（例如弃牌堆是空的），这张牌直接弃掉。你也可以主动放弃技能，牌同样弃掉。</li>
-      <li><b>移栽：</b>双方都至少要有一张已种植的植物。宣布要换的两张牌后，先问对方是否用庇护抵消。被抵消时，两张技能牌都进弃牌堆，植物不动。</li>
+      <li><b>移栽：</b>双方都至少要有一张已种植的植物。宣布要换的两张牌后，先问对方是否抵消。用庇护抵消时，庇护进弃牌堆，${gain ? '对方获得这张移栽牌，加入手牌' : '移栽牌也进弃牌堆'}，植物不动。用${cave}的专属技能抵消时，移栽牌照常进弃牌堆。</li>
+      ${gain ? '<li><b>得到的移栽牌：</b>从下一轮起才能扣下，本轮也不能用资源调配种下。但它已是手牌，可以用来付暴风雨的代价，也可能被随机传走。</li>' : ''}
+      <li><b>没有目标不能竖放移栽：</b>扣牌时，如果所有对手都没有可选的植物，移栽牌只能横放。扣下后才失去所有目标的，直接弃掉，没有效果。</li>
       <li><b>资源调配：</b>可以换0–${maxSwap}张，但之后必须种下一张手牌。发动后手里没有牌的话，不能使用。</li></ul>`],
 
     ['milestones', '里程碑：抢名额', `<p>每种属性有固定名额：${slotText(rs)}。拿能力和拿分共用名额，用完为止。</p>
@@ -100,15 +109,16 @@ export function rulebook(rs: Ruleset): string {
 
     ['events', '城市事件', `${table(['事件', '效果'], events.map((e) => [`${e.zh}<br><small>${e.it}</small>`, effectText(e.effect)]))}
       <ul><li><b>“最多”类：</b>实际数量至少要有1个才能得分。并列时，并列的人都得全部分数。</li>
-      <li><b>${events.find((e) => e.effect.type === 'storm')?.zh ?? ''}：</b>从起始玩家开始依次决定，弃${discard}张手牌，或把${lose}张已种植的植物放进弃牌堆。只能选自己做得到的一项；两项都做不到就没事。</li>
+      <li><b>${events.find((e) => e.effect.type === 'storm')?.zh ?? ''}：</b>每人要付${costs}份代价，每份任选：弃1张手牌，或扣1分事件积分。所以付法有三种：弃2张；弃1张并扣1分；扣2分。手牌不够时，不足的部分只能扣分。事件积分最多扣到0，不会变成负数。</li>
+      <li><b>暴风雨怎么同时选：</b>每人把要弃的手牌面朝下放在面前，不弃就空着，所有人一起翻开，再各自扣分。只有${cave}的专属技能可以免除全部代价，也在这时一起公开；庇护和“${perkText(rs, 'ombra').zh}”都不行。</li>
       <li><b>${events.find((e) => e.effect.type === 'pass_left_random')?.zh ?? ''}：</b>先由每人左侧的玩家从你的手牌中随机抽一张，所有人都抽好后再一起收入手中。没有手牌的人不传，但仍会收到。</li>
       <li><b>市政施工：</b>只禁止普通的苗圃交换，不影响植物技能、专属技能和玩家之间的交易。</li></ul>`],
 
     ['score', '计分', `<p>${c.rounds}轮结束后，把以下各项相加：</p>
-      <ul><li>每张已种植的植物：${c.points_per_plant}分</li><li>两项公园目标，各看对应属性的数量：${goalText(rs)}（取较高的一档，不累加）</li><li>里程碑：每次拿分得${c.milestone_points}分</li><li>事件积分：游戏中随时记下</li>${c.hand_cards_per_point ? `<li>剩余手牌：每${c.hand_cards_per_point}张1分，零头不计</li>` : ''}</ul>
+      <ul><li>每张已种植的植物：${c.points_per_plant}分</li><li>两项公园目标，各看对应属性的数量：${goalText(rs)}（取达到的最高一档，不累加；两项最多共${2 * goalPoints(rs, goalTop(rs))}分）</li><li>里程碑：每次拿分得${c.milestone_points}分</li><li>事件积分：游戏中随时记下</li>${c.hand_cards_per_point ? `<li>剩余手牌：每${c.hand_cards_per_point}张1分，零头不计</li>` : ''}</ul>
       <p><b>平分：</b>已种植的植物种类多者获胜；仍然相同，则共享胜利。</p>
       <h4>计分示例</h4><p>Parco Nord（目标：森林、栖息）种有悬铃木1张、欧洲栎2张、桦树1张、欧洲槭1张；占领森林里程碑并选择拿分；事件积分3分；没有剩余手牌。</p>
-      <p>森林有3个，栖息有2个。总分：植物5＋森林目标3＋栖息目标1＋里程碑3＋事件3＝<b>15分</b>。</p>`],
+      <p>森林有3个，栖息有2个。总分：植物5＋森林目标2＋栖息目标1＋里程碑3＋事件3＝<b>14分</b>。</p>`],
 
     ['faq', '细则与常见问题', `<dl>
       <dt>苗圃和牌堆用完怎么办？</dt><dd>苗圃少于${c.nursery}张时立即补足。牌堆用完时，把弃牌堆洗匀作为新牌堆；仍然不够时，从起始玩家开始依次抽，抽不到的玩家跳过。</dd>
@@ -116,10 +126,11 @@ export function rulebook(rs: Ruleset): string {
       <dt>自己的回合过了，还能交易吗？</dt><dd>可以响应别人的喊价，但不能再喊价或与苗圃交换。</dd>
       <dt>喊价者可以多选几张吗？</dt><dd>不能，一次喊价最多成交一张。</dd>
       <dt>有“${perkText(rs, 'ornamento').zh}”的玩家可以喊价两次吗？</dt><dd>不能。仍只能喊价一次，另一次成交要靠响应别人。</dd>
-      <dt>已经扣下的庇护，能抵消移栽或暴风雨吗？</dt><dd>不能。只有手里的庇护可以。</dd>
+      <dt>已经扣下的庇护，能抵消移栽吗？</dt><dd>不能。只有手里的庇护可以。</dd>
+      <dt>打出庇护，会占用本轮的扣牌或里程碑机会吗？</dt><dd>都不会。</dd>
       <dt>误把庇护竖放了怎么办？</dt><dd>亮牌时直接弃掉，没有效果。</dd>
       <dt>移栽让别人的属性达到条件，会打断结算吗？</dt><dd>不会。都等到里程碑阶段再占。</dd>
-      <dt>有“${perkText(rs, 'ombra').zh}”的玩家，自己能发动移栽吗？</dt><dd>能。只是别人不能动他的植物。</dd>
+      <dt>有“${perkText(rs, 'ombra').zh}”的玩家，自己能发动移栽吗？</dt><dd>能。只是别人不能动他的植物。遮荫少于${c.milestone_ability_threshold}个时能力暂停，这时可以被移栽。</dd>
       <dt>“${perkText(rs, 'pioniere').zh}”什么时候抽牌？</dt><dd>技能结算之后。打出庇护、技能被对方抵消时也能抽；没有目标或主动放弃时不能。</dd>
       <dt>“${perkText(rs, 'habitat').zh}”会影响公园目标吗？</dt><dd>不会，也不能让实际为0的属性得分。它只在事件比较数量时有用。</dd>
       <dt>Parco Nord 的专属技能怎么用？</dt><dd>扣牌时弃一张手牌，然后多扣一张横放的牌。弃牌之后，剩下的手牌必须够扣满。</dd>

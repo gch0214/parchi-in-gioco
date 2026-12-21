@@ -11,8 +11,19 @@ interface WeightedEvent {
   now: boolean;
 }
 
+/** 各得分来源的看重程度，区分不同类型的电脑玩家。 */
+export interface Weights {
+  goal: number;
+  milestone: number;
+  event: number;
+  /** 拿能力相对拿分的偏好。 */
+  ability: number;
+}
+export const BALANCED: Weights = { goal: 1, milestone: 1, event: 1, ability: 1 };
+
 export interface Context {
   view: PlayerView;
+  weights: Weights;
   /** 本轮之后还有几轮。 */
   turnsAfter: number;
   /** 本轮还能扣几张牌（已亮牌则为0）。 */
@@ -33,6 +44,8 @@ export interface Context {
   tables: Map<string | number, Tables>;
   /** 换出某张牌后，换回每种植物各能获益多少（只在成交划算时才成交，所以不小于0）。 */
   callGains: Map<CardId, Map<CardId, number>>;
+  /** 没露面的牌里，庇护所占的比例。 */
+  shieldShare?: number;
 }
 
 interface Tables {
@@ -71,7 +84,7 @@ export function valuesAdding(ctx: Context, planted: readonly CardId[], candidate
   });
 }
 
-export function makeContext(view: PlayerView): Context {
+export function makeContext(view: PlayerView, weights: Weights = BALANCED): Context {
   const { ruleset: rs, me, players } = view;
   const n = players.length;
   const rivals = players.filter((_, i) => i !== me);
@@ -113,7 +126,7 @@ export function makeContext(view: PlayerView): Context {
   ];
   const ability = rs.abilities.parks[players[me]!.park];
   return {
-    view, events,
+    view, weights, events,
     turnsAfter: rs.config.rounds - view.round,
     slots: phase === 'trade' || phase === 'draw' || phase === 'commit' ? 1 + mine.extraPlants - mine.placed.length : phase === 'opening' ? 1 : 0,
     toAct: settled ? 0 : rivals.reduce((v, p) => v + threat(p), 0),
@@ -170,16 +183,17 @@ function countsValue(ctx: Context, park: string, c: readonly number[], size: num
     v += t.attribute[i]![n] ??= attributeValue(ctx, park, i, n, plus, forMe);
   }
   if (!forMe) return v;
-  v += t.types[types] ??= eventValue(ctx, (e, now) => (e.type === 'most_attribute_types' ? chanceMost(ctx, types, plus, ctx.rivalTypes, now) : 0));
+  v += t.types[types] ??= ctx.weights.event * eventValue(ctx, (e, now) => (e.type === 'most_attribute_types' ? chanceMost(ctx, types, plus, ctx.rivalTypes, now) : 0));
   return v;
 }
 
 function attributeValue(ctx: Context, park: string, i: number, n: number, plus: number, forMe: boolean): number {
   const attribute = ATTRIBUTES[i]!;
-  let v = ctx.view.ruleset.parks[park]!.goals.includes(attribute) ? goalValue(ctx, n) : 0;
-  v += milestoneValue(ctx, park, attribute, n, forMe);
+  const w = forMe ? ctx.weights : BALANCED;
+  let v = ctx.view.ruleset.parks[park]!.goals.includes(attribute) ? w.goal * goalValue(ctx, n) : 0;
+  v += w.milestone * milestoneValue(ctx, park, attribute, n, forMe);
   if (!forMe) return v;
-  return v + eventValue(ctx, (e, now) =>
+  return v + w.event * eventValue(ctx, (e, now) =>
     (e.type === 'most' && e.attribute === attribute ? chanceMost(ctx, n, plus, ctx.rivalMax[i]!, now) : 0));
 }
 
@@ -192,13 +206,13 @@ function myPlus(ctx: Context, habitat: number): number {
 /** 里程碑阶段拿到某项能力的价值。长期部分来自模拟（tuning.json），本轮事件按眼前局面算。 */
 export function abilityValue(ctx: Context, a: Attribute, waited = 0): number {
   const { view } = ctx;
+  if (view.ruleset.abilities.milestones[a].type === 'none') return 0;
   const t = tuning[a];
   const rounds = ctx.turnsAfter - waited;
   if (rounds < 0) return 0;
   const later = Math.max(0, t[Math.min(rounds, t.length - 1)]! - t[0]!);
   const now = ctx.events.find((e) => e.now)?.effect;
   if (waited > 0 || !now || !ctx.canClaimNow) return later + t[0]!;
-  if (a === 'ombra' && now.type === 'storm') return later + 1.2;
   if (a === 'habitat' && (now.type === 'most' || now.type === 'most_attribute_types')) {
     const c = counts(view, view.players[view.me]!.planted);
     const [actual, rival] = now.type === 'most' ? [c[INDEX[now.attribute]]!, ctx.rivalMax[INDEX[now.attribute]]!] : [c.filter((x) => x > 0).length, ctx.rivalTypes];
@@ -247,29 +261,78 @@ function eventValue(ctx: Context, chance: (e: EventEffect, now: boolean) => numb
   return v;
 }
 
+/** 本轮要是暴风雨，付最便宜的代价大约损失多少。扣分最多扣到0。 */
+function stormCost(ctx: Context, handCount: number): number {
+  const now = ctx.events.find((e) => e.now)?.effect;
+  if (now?.type !== 'storm') return 0;
+  const { ruleset: rs, players, me } = ctx.view;
+  const mine = players[me]!;
+  if (!mine.abilityUsed && rs.abilities.parks[mine.park]?.type === 'block') return 0.1 * ctx.turnsAfter;
+  const card = ctx.turnsAfter > 0 ? 0.7 : 0.5;
+  let best = Infinity;
+  for (let k = 0; k <= Math.min(now.costs, handCount); k++) {
+    if (k < now.costs && !now.options.includes('lose_1_point') && k < handCount) continue;
+    best = Math.min(best, k * card + Math.min(now.costs - k, mine.eventPoints));
+  }
+  return best;
+}
+
+/**
+ * 某位对手能挡下移栽的概率。只用公开信息：还没露面的牌里庇护占多少、对方有几张手牌；
+ * 庇护常被留在手里，所以比例略微调高。Parco delle Cave 没用过的专属技能是公开的。
+ */
+export function blockChance(ctx: Context, player: number): number {
+  const { view } = ctx;
+  const { ruleset: rs } = view;
+  const o = view.players[player]!;
+  const { protezione } = rs.abilities.skills;
+  let hidden = 0;
+  if (protezione.enabled) {
+    if (ctx.shieldShare === undefined) {
+      const seen = new Set([...view.hand, ...view.nursery, ...view.discard, ...view.players.flatMap((p) => p.planted)]);
+      const unseen = Object.keys(rs.cards).filter((c) => !seen.has(c));
+      ctx.shieldShare = unseen.length ? unseen.filter((c) => rs.cards[c]!.skill === 'protezione').length / unseen.length : 0;
+    }
+    hidden = 1 - (1 - Math.min(1, 1.3 * ctx.shieldShare)) ** o.handCount;
+  }
+  const park = !o.abilityUsed && rs.abilities.parks[o.park]?.type === 'block' ? 0.7 : 0;
+  return 1 - (1 - hidden) * (1 - park);
+}
+
+/**
+ * 短程推演：接下来两轮各种一张，按先后试遍手牌的组合，取最好的计划；其余手牌只算少量备用价值。
+ * 以后抽到的牌也能种，所以手牌的好处要打折。
+ */
+function planAhead(ctx: Context, planted: readonly CardId[], hand: readonly CardId[]): number {
+  if (hand.length === 0) return 0;
+  const base = plantedValue(ctx, ctx.view.players[ctx.view.me]!.park, planted);
+  const first = valuesAdding(ctx, planted, hand).map((v) => v - base);
+  const spare = first.toSorted((a, b) => b - a).slice(2).reduce((v, g, i) => v + (i === 0 ? 0.12 : i === 1 ? 0.06 : 0) * g, 0);
+  if (hand.length === 1 || ctx.turnsAfter < 2) return PLAN[0] * Math.max(...first) + (hand.length > 1 ? PLAN[2] * first.toSorted((a, b) => b - a)[1]! : 0) + spare;
+  let best = -Infinity;
+  hand.forEach((card, i) => {
+    const rest = hand.toSpliced(i, 1);
+    const then = Math.max(...valuesAdding(ctx, [...planted, card], rest)) - base - first[i]!;
+    best = Math.max(best, PLAN[0] * first[i]! + PLAN[1] * then);
+  });
+  return best + spare;
+}
+/** 下一轮、再下一轮那张牌的权重；只剩一轮时第二张的权重。由同桌对打选出。 */
+const PLAN = [0.5, 0.3, 0.2] as const;
+
 /** 手牌的价值：终局计分＋以后种下的潜力＋庇护的防御作用。 */
 function handValue(ctx: Context, planted: readonly CardId[], hand: readonly CardId[]): number {
   const { view, turnsAfter } = ctx;
   const { abilities, cards } = view.ruleset;
   const per = view.ruleset.config.hand_cards_per_point;
-  const mine = view.players[view.me]!;
-  const canBlock = !mine.abilityUsed && abilities.parks[mine.park]?.type === 'block';
   const shield = abilities.skills.protezione.enabled && hand.some((c) => cards[c]!.skill === 'protezione');
   // 以后每轮抽一张、种一张，手牌数大致不变
   let v = per ? (turnsAfter === 0 ? Math.floor(hand.length / per) : hand.length / per) : 0;
   if (turnsAfter > 0) {
-    const base = plantedValue(ctx, mine.park, planted);
-    const gains = valuesAdding(ctx, planted, hand).map((v) => v - base).sort((a, b) => b - a);
-    [0.5, 0.25, 0.12, 0.06].forEach((w, i) => (v += w * (gains[i] ?? 0)));
+    v += planAhead(ctx, planted, hand);
   }
   if (shield) v += 0.15;
-  const now = ctx.events.find((e) => e.now)?.effect;
-  const sheltered = activePerk(view.ruleset, { planted, milestones: mine.milestones }, 'shelter');
-  if (now?.type === 'storm' && view.phase !== 'event' && view.next !== 'round' && !canBlock && !sheltered) {
-    if (shield) v -= 0.6;
-    else if (hand.length >= now.discard) v -= now.discard * 0.7;
-    else if (planted.length > 0) v -= 2;
-  }
+  if (view.phase !== 'event' && view.next !== 'round') v -= stormCost(ctx, hand.length);
   return v;
 }
 

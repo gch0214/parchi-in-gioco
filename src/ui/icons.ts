@@ -14,6 +14,9 @@ export function icon(a: Attribute): string {
   return `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${PATHS[a]}</svg>`;
 }
 
+/** “浓荫庇护”生效时，标在公园上的小盾牌。 */
+export const SHIELD = '<svg class="ico shield" viewBox="0 0 24 24" role="img" aria-label="浓荫庇护生效，植物不能被移栽"><path d="M12 2 3 5v7c0 5 4 8.500 9 10 5-1.500 9-5 9-10V5z"/></svg>';
+
 /** 开始页的插图。 */
 export const SCENE = `<svg class="scene" viewBox="0 0 800 220" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
 <rect width="800" height="220" fill="#f4c430"/><circle cx="620" cy="70" r="38" fill="#fff3c4"/>
