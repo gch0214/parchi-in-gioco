@@ -14,7 +14,15 @@
     "3": 3
   },
   "milestone_enabled": true,
-  "milestone_threshold": 2,
-  "milestone_points": 2,
+  "milestone_slots": {
+    "3": 1,
+    "4": 2,
+    "5": 2,
+    "6": 2
+  },
+  "milestones_per_round": 1,
+  "milestone_ability_threshold": 2,
+  "milestone_points_threshold": 3,
+  "milestone_points": 3,
   "hand_cards_per_point": 2
 }

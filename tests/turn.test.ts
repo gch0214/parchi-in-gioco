@@ -1,170 +1,268 @@
 import { expect, test } from 'vitest';
-import { applyAction, currentActor, legalActions, newGame, redactEvent, viewFor } from '../src/engine/index.ts';
-import { allCards, kinds, opened, play, settle, setup } from './helpers.ts';
+import { applyAction, legalActions, newGame, redactEvent, SYSTEM, viewFor, waitingFor, type Action, type Attribute } from '../src/engine/index.ts';
+import { advance, allCards, kinds, opened, play, reveal, setup, type Step } from './helpers.ts';
 
-test('准备：开局秘密选一张种下，同时亮出，之后才翻苗圃', () => {
+const three = ['cave', 'nord', 'stella'];
+const nursery = ['salice', 'cedro', 'acero'];
+
+test('准备：开局秘密选一张种下，同时亮出，之后才翻苗圃和抽牌；开局不占里程碑', () => {
   for (const n of [3, 4, 5, 6]) {
     let s = newGame({ playerCount: n, seed: n }).state;
     expect(new Set(s.players.map((p) => p.park)).size).toBe(n);
     expect(allCards(s)).toHaveLength(54);
     for (let i = 0; i < n; i++) {
-      expect(currentActor(s)).toBe(i);
+      expect(waitingFor(s)).toEqual([i]);
       expect(s.nursery).toEqual([]);
-      expect(s.players.every((p) => p.hand.length === 3 && p.planted.length === 0)).toBe(true);
+      expect(viewFor(s, i).startPlayer).toBeNull();
       if (i > 0) {
         const p = viewFor(s, i).pending;
         expect(p?.type === 'opening' && p.chosen.every((c) => c === null)).toBe(true);
       }
-      s = applyAction(s, legalActions(s)[1]!).state;
+      s = applyAction(s, i, legalActions(s, i)[1]!).state;
     }
-    expect(s.players.every((p) => p.planted.length === 1)).toBe(true);
+    expect(s.players.every((p) => p.planted.length === 1 && p.hand.length === 3)).toBe(true); // 剩2张，全员各抽1张
     expect(s.nursery).toHaveLength(3);
     expect(s.eventDeck).toHaveLength(4);
-    expect([s.round, allCards(s).length]).toEqual([1, 54]);
+    expect([s.round, s.phase, allCards(s).length]).toEqual([1, 'trade', 54]);
+    expect(waitingFor(s)).toEqual([s.startPlayer]);
   }
   expect(() => newGame({ playerCount: 2, seed: 1 })).toThrow();
   expect(() => newGame({ playerCount: 7, seed: 1 })).toThrow();
 });
 
-test('苗圃交换每回合一次，且须在种植之前；非法动作被拒绝', () => {
-  const s = setup({ hands: [['farnia', 'olmo', 'tiglio']], nursery: ['salice', 'cedro', 'acero'] });
-  const { state } = play(s, { type: 'exchange', give: ['farnia#1'], take: ['salice#1'] });
+test('固定牌序：发牌、苗圃、事件和起始玩家都按指定', () => {
+  const deck = ['farnia#1', 'olmo#1', 'cedro#1', 'farnia#2', 'olmo#2', 'cedro#2'];
+  const s = newGame({ playerCount: 3, seed: 1, stacked: { deck, events: ['siccita', 'topi'], startPlayer: 2 } }).state;
+  expect(s.players.map((p) => p.hand.slice(0, 2))).toEqual([['farnia#1', 'farnia#2'], ['olmo#1', 'olmo#2'], ['cedro#1', 'cedro#2']]);
+  expect(s.eventDeck.toReversed().slice(0, 2)).toEqual(['siccita', 'topi']);
+  expect([s.startPlayer, allCards(s).length, s.eventDeck.length]).toEqual([2, 54, 5]);
+  expect(() => newGame({ playerCount: 3, seed: 1, stacked: { deck: ['x'] } })).toThrow('固定牌序');
+});
+
+test('苗圃交换每轮一次；市政施工时禁止，但专属技能不受影响', () => {
+  const o = { parks: ['forlanini', 'nord', 'stella'], hands: [['farnia', 'olmo', 'tiglio']], nursery };
+  const { state } = play(setup(o), [0, { type: 'exchange', give: ['farnia#1'], take: ['salice#1'] }]);
   expect(state.nursery).toContain('farnia#1');
   expect(state.players[0]!.hand).toContain('salice#1');
-  expect(kinds(state)).not.toContain('exchange');
-  expect(() => applyAction(state, { type: 'end_turn' })).toThrow('非法动作');
+  expect(legalActions(state, 0).some((a) => a.type === 'exchange')).toBe(false);
+  expect(() => applyAction(state, 0, { type: 'exchange', give: ['olmo#1'], take: ['cedro#1'] })).toThrow('非法动作');
 
-  const planted = play(s, { type: 'ability', ability: 'extra_plant' }, { type: 'plant', card: 'farnia#1' }).state;
-  expect(kinds(planted)).not.toContain('exchange');
+  const works = setup({ ...o, event: 'lavori_pubblici' });
+  expect(legalActions(works, 0).some((a) => a.type === 'exchange')).toBe(false);
+  expect(legalActions(works, 0).some((a) => a.type === 'ability' && a.ability === 'exchange')).toBe(true);
 });
 
-test('市政施工只禁止苗圃交换，不影响植物技能和专属技能', () => {
-  const s = setup({
-    parks: ['forlanini', 'nord', 'stella'], event: 'lavori_pubblici',
-    hands: [['farnia', 'ginkgo', 'olmo']], nursery: ['salice', 'cedro', 'acero'],
-  });
-  expect(kinds(s)).not.toContain('exchange');
-  expect(kinds(s)).toEqual(expect.arrayContaining(['propagazione', 'scambio', 'ability']));
+const call = (player: number, give: string, want: Attribute): Step => [player, { type: 'call', give, want }];
+const answer = (player: number, give: string | null): Step => [player, { type: 'call_answer', give }];
+const choose = (player: number, who: number | null): Step => [player, { type: 'call_choose', player: who }];
+const done = (player: number): Step => [player, { type: 'trade_done' }];
+
+test('喊价：公开换出的牌和想要的属性；只能用带该属性的牌响应；没有合适牌的也会被问到', () => {
+  const s = setup({ parks: three, hands: [['farnia', 'olmo'], ['tiglio', 'cedro', 'acero'], ['salice']] });
+  const asked = play(s, call(0, 'farnia#1', 'ornamento'));
+  expect(asked.events).toEqual([{ type: 'called', player: 0, give: 'farnia#1', want: 'ornamento' }]);
+  expect(waitingFor(asked.state)).toEqual([1]);
+  expect(legalActions(asked.state, 1).map((a) => a.type === 'call_answer' && a.give)).toEqual([null, 'cedro#1']);
+  const next = play(asked.state, answer(1, null)).state;
+  expect(legalActions(next, 2).map((a) => a.type === 'call_answer' && a.give)).toEqual([null, 'salice#1']);
+  const none = play(setup({ parks: three, hands: [['farnia'], ['olmo'], ['salice']] }), call(0, 'farnia#1', 'ornamento')).state;
+  expect(legalActions(none, 1)).toEqual([{ type: 'call_answer', give: null }]);
 });
 
-test('城市造林日：可多种一张，也可种一张再发动技能，但不能发动两次技能', () => {
-  const s = setup({
-    parks: ['cave', 'nord', 'stella'], event: 'forestazione',
-    hands: [['farnia', 'tiglio', 'olmo', 'carpino']], nursery: ['salice', 'cedro', 'acero'],
-  });
-  const one = play(s, { type: 'plant', card: 'olmo#1' }).state;
-  expect(kinds(one)).toEqual(expect.arrayContaining(['plant', 'propagazione', 'end_turn']));
-  const two = settle(play(one, { type: 'plant', card: 'tiglio#1' }).state);
-  expect(two.players[0]!.planted).toHaveLength(2);
-  expect(currentActor(two)).toBe(1);
-  const skillFirst = play(s, { type: 'skill', skill: 'propagazione', card: 'farnia#1', take: 'salice#1' }).state;
-  expect(kinds(skillFirst).sort()).toEqual(['end_turn', 'plant']);
+test('响应只有喊价者看得到，而且要等所有人答完', () => {
+  const s = setup({ parks: three, hands: [['farnia'], ['cedro'], ['salice']] });
+  const one = play(s, call(0, 'farnia#1', 'ornamento'), answer(1, 'cedro#1')).state;
+  expect(JSON.stringify([viewFor(one, 0).pending, viewFor(one, 2).pending])).not.toContain('cedro');
+  expect(viewFor(one, 1).pending).toMatchObject({ answers: [{ player: 1, give: 'cedro#1' }] });
+  const both = play(one, answer(2, 'salice#1')).state;
+  expect(waitingFor(both)).toEqual([0]);
+  expect(viewFor(both, 0).pending).toMatchObject({ type: 'call_choice', answers: [{ player: 1, give: 'cedro#1' }, { player: 2, give: 'salice#1' }] });
+  expect(JSON.stringify(viewFor(both, 1).pending)).not.toContain('salice');
+  expect(legalActions(both, 0)).toEqual([null, 1, 2].map((player) => ({ type: 'call_choose', player })));
+});
+
+test('成交后立即交换，未成交的牌收回；旁人只知道换出的牌', () => {
+  const s = setup({ parks: three, hands: [['farnia'], ['cedro'], ['salice']] });
+  const r = play(s, call(0, 'farnia#1', 'ornamento'), answer(1, 'cedro#1'), answer(2, 'salice#1'), choose(0, 2));
+  expect(r.state.players.map((p) => p.hand)).toEqual([['salice#1'], ['cedro#1'], ['farnia#1']]);
+  expect(r.state.players.map((p) => p.trades)).toEqual([1, 0, 1]);
+  const deal = r.events.find((e) => e.type === 'trade_done')!;
+  expect(redactEvent(deal, 1)).toEqual({ type: 'trade_done', player: 0, to: 2, give: 'farnia#1' });
+  expect(redactEvent(deal, 2)).toMatchObject({ get: 'salice#1' });
+  expect(kinds(r.state)).not.toContain('call');
+});
+
+test('没有成交的喊价不占成交次数，但不能重新喊价，仍可响应别人', () => {
+  const s = setup({ parks: three, hands: [['farnia'], ['cedro'], ['salice']] });
+  const refused = play(s, call(0, 'farnia#1', 'ornamento'), answer(1, 'cedro#1'), answer(2, null), choose(0, null));
+  expect(refused.events.at(-1)).toEqual({ type: 'call_failed', player: 0 });
+  // 无人响应时直接结束，不必再选
+  const silent = play(s, call(0, 'farnia#1', 'ornamento'), answer(1, null), answer(2, null)).state;
+  for (const t of [refused.state, silent]) {
+    expect(t.players.map((p) => [p.trades, p.hand.length])).toEqual([[0, 1], [0, 1], [0, 1]]);
+    expect(kinds(t)).toEqual(['trade_done']);
+    const later = play(t, done(0), call(1, 'cedro#1', 'bosco'), answer(2, null), answer(0, 'farnia#1'), choose(1, 0)).state;
+    expect(later.players[0]!.hand).toEqual(['cedro#1']);
+  }
+});
+
+test('响应成交也计入上限：之后不能再喊价或响应', () => {
+  const s = setup({ parks: three, hands: [['farnia', 'olmo'], ['cedro', 'tiglio'], ['salice', 'acero']] });
+  const t = play(s, call(0, 'farnia#1', 'ornamento'), answer(1, 'cedro#1'), answer(2, null), choose(0, 1), done(0)).state;
+  expect(waitingFor(t)).toEqual([1]);
+  expect(kinds(t, 1)).not.toContain('call');
+  const last = play(t, done(1)).state;
+  expect(kinds(last, 2)).not.toContain('call'); // 其他人都已到上限
+});
+
+test('按座位轮流：只有轮到的人能喊价或换苗圃，换苗圃可在喊价前后；全部结束后扣牌', () => {
+  const s = setup({ parks: three, start: 1, hands: [['farnia'], ['tiglio', 'olmo'], []], nursery });
+  expect(waitingFor(s)).toEqual([1]);
+  expect(legalActions(s, 0)).toEqual([]);
+  expect(kinds(s, 1)).toEqual(expect.arrayContaining(['call', 'exchange', 'trade_done']));
+  const called = play(s, call(1, 'tiglio#1', 'bosco'), answer(0, null)).state;
+  expect(kinds(called, 1)).toContain('exchange');
+  const after = play(called, [1, { type: 'exchange', give: ['olmo#1'], take: ['salice#1'] }], done(1)).state;
+  expect(waitingFor(after)).toEqual([2]);
+  const b = play(after, done(2), done(0)).state;
+  expect(b.phase).toBe('commit');
+  expect(waitingFor(b)).toEqual([1, 0]); // 没有手牌的玩家跳过
+});
+
+test('扣牌：方向公开、牌面保密；确认前后都可撤回，直到所有人确认', () => {
+  const s = setup({ parks: three, phase: 'commit', hands: [['farnia', 'olmo'], ['tiglio', 'cedro'], ['acero']] });
+  const placed = play(s, [0, { type: 'place', card: 'farnia#1', use: 'skill' }], [0, { type: 'ready' }]);
+  const event = placed.events.find((e) => e.type === 'placed')!;
+  expect(redactEvent(event, 1)).toEqual({ type: 'placed', player: 0, use: 'skill' });
+  expect(viewFor(placed.state, 1).players[0]!.placed).toEqual([{ use: 'skill', card: null }]);
+  expect(viewFor(placed.state, 0).players[0]!.placed).toEqual([{ use: 'skill', card: 'farnia#1' }]);
+  expect(viewFor(placed.state, 1).players[0]!.handCount).toBe(1);
+  expect(kinds(placed.state)).toEqual(['unready']);
+  // 撤回后改主意
+  let t = play(placed.state, [0, { type: 'unready' }], [0, { type: 'unplace', card: 'farnia#1' }], [0, { type: 'place', card: 'olmo#1', use: 'plant' }], [0, { type: 'ready' }]).state;
+  expect(t.players[0]!.placed).toEqual([{ card: 'olmo#1', use: 'plant' }]);
+  t = play(t, [1, { type: 'place', card: 'tiglio#1', use: 'plant' }], [1, { type: 'ready' }], [2, { type: 'place', card: 'acero#1', use: 'plant' }], [2, { type: 'ready' }]).state;
+  expect(waitingFor(t)).toEqual([SYSTEM]);
+  expect(legalActions(t, 0)).toEqual([]); // 所有人扣好后不能再改
+  expect(viewFor(t, 0).players[1]!.placed[0]!.card).toBeNull();
+  expect(advance(t).state.players.map((p) => p.planted)).toEqual([['olmo#1'], ['tiglio#1'], ['acero#1']]);
+});
+
+test('庇护不能竖放；只能扣一张；有手牌就必须扣', () => {
+  const s = setup({ parks: three, phase: 'commit', hands: [['platano', 'farnia'], ['olmo'], []] });
+  const uses = legalActions(s, 0).flatMap((a) => (a.type === 'place' ? [`${a.card}:${a.use}`] : []));
+  expect(uses).toEqual(['platano#1:plant', 'farnia#1:plant', 'farnia#1:skill']);
+  expect(kinds(s)).not.toContain('ready');
+  expect(kinds(play(s, [0, { type: 'place', card: 'farnia#1', use: 'plant' }]).state)).toEqual(['unplace', 'ready']);
+});
+
+test('城市造林日：可多扣一张，多扣的须横放；至多一张竖放', () => {
+  const s = setup({ parks: three, phase: 'commit', event: 'forestazione', hands: [['farnia', 'tiglio', 'carpino'], [], []] });
+  const one = play(s, [0, { type: 'place', card: 'farnia#1', use: 'skill' }]).state;
+  expect(kinds(one)).toEqual(['place_plant', 'unplace', 'ready']);
+  const two = play(one, [0, { type: 'place', card: 'tiglio#1', use: 'plant' }]).state;
+  expect(kinds(two)).toEqual(['unplace', 'ready']);
+});
+
+test('同时亮牌：种植先全部生效，再从起始玩家起按座位结算技能', () => {
+  // 1号的移栽可以换走0号本轮刚种下的牌；起始玩家是2号，所以2号的技能最先
+  const s = setup({ parks: ['cave', 'sempione', 'portello'], start: 2, hands: [['olmo'], ['robinia'], ['farnia']], planted: [[], ['cedro'], []], nursery });
+  const r = reveal(s, { 0: ['olmo#1:plant'], 1: ['robinia#1:skill'], 2: ['farnia#1:skill'] });
+  expect(waitingFor(r.state)).toEqual([2]);
+  expect(r.state.players[0]!.planted).toEqual(['olmo#1']);
+  const next = play(r.state, [2, { type: 'skill', skill: 'propagazione', take: 'salice#1' }]).state;
+  expect(waitingFor(next)).toEqual([1]);
+  expect(legalActions(next, 1)).toContainEqual({ type: 'skill', skill: 'trapianto', own: 'cedro#1', target: 0, theirs: 'olmo#1' });
 });
 
 test('育苗：取苗圃牌种下，立即补牌，技能牌进弃牌堆', () => {
-  const s = setup({ parks: ['cave', 'nord', 'stella'], hands: [['farnia']], nursery: ['salice', 'cedro', 'acero'], deckTop: ['ontano'] });
-  const { state } = play(s, { type: 'skill', skill: 'propagazione', card: 'farnia#1', take: 'salice#1' });
+  const s = setup({ parks: three, hands: [['farnia']], nursery, deckTop: ['ontano'] });
+  const { state } = play(reveal(s, { 0: ['farnia#1:skill'] }).state, [0, { type: 'skill', skill: 'propagazione', take: 'salice#1' }]);
   expect(state.players[0]!.planted).toEqual(['salice#1']);
   expect(state.discard).toEqual(['farnia#1']);
   expect(state.nursery).toEqual(['cedro#1', 'acero#1', 'ontano#1']);
+  expect(allCards(state)).toHaveLength(54);
 });
 
-test('再生：从弃牌堆种下，不能选刚弃掉的这张', () => {
-  const s = setup({ parks: ['cave', 'nord', 'stella'], hands: [['ontano']], discard: ['farnia'] });
-  const opts = legalActions(s).filter((a) => a.type === 'skill');
-  expect(opts).toEqual([{ type: 'skill', skill: 'rigenerazione', card: 'ontano#1', take: 'farnia#1' }]);
-  const { state } = play(s, opts[0]!);
+test('再生：从弃牌堆种下，不能选自己这张；没有目标时作废弃掉', () => {
+  const s = setup({ parks: three, hands: [['ontano']], discard: ['farnia'] });
+  const ask = reveal(s, { 0: ['ontano#1:skill'] }).state;
+  expect(legalActions(ask, 0)).toEqual([{ type: 'skill', skill: 'rigenerazione', take: 'farnia#1' }, { type: 'skip_skill' }]);
+  const { state } = play(ask, [0, { type: 'skill', skill: 'rigenerazione', take: 'farnia#1' }]);
   expect(state.players[0]!.planted).toEqual(['farnia#1']);
   expect(state.discard).toEqual(['ontano#1']);
-  expect(kinds(setup({ parks: ['cave', 'nord', 'stella'], hands: [['ontano']] }))).toEqual(['plant']);
+
+  const none = reveal(setup({ parks: three, hands: [['ontano']] }), { 0: ['ontano#1:skill'] });
+  expect(none.events).toContainEqual({ type: 'skill_failed', player: 0, skill: 'rigenerazione', card: 'ontano#1', reason: 'no_target' });
+  expect([none.state.discard, none.state.next]).toEqual([['ontano#1'], 'event']);
 });
 
 test('资源调配：最多换两张，然后必须种一张', () => {
-  const s = setup({ parks: ['cave', 'nord', 'stella'], hands: [['ginkgo', 'farnia', 'olmo', 'tiglio']], nursery: ['salice', 'cedro', 'acero'] });
-  const sizes = legalActions(s).flatMap((a) => (a.type === 'skill' && a.skill === 'scambio' ? [a.give.length] : []));
-  expect(Math.max(...sizes)).toBe(2);
-  const mid = play(s, { type: 'skill', skill: 'scambio', card: 'ginkgo#1', give: ['farnia#1', 'olmo#1'], take: ['salice#1', 'cedro#1'] }).state;
+  const s = setup({ parks: three, hands: [['ginkgo', 'farnia', 'olmo', 'tiglio']], nursery });
+  const ask = reveal(s, { 0: ['ginkgo#1:skill'] }).state;
+  const sizes = legalActions(ask, 0).flatMap((a) => (a.type === 'skill' && a.skill === 'scambio' ? [a.give.length] : []));
+  expect([Math.min(...sizes), Math.max(...sizes)]).toEqual([0, 2]);
+  const mid = play(ask, [0, { type: 'skill', skill: 'scambio', give: ['farnia#1', 'olmo#1'], take: ['salice#1', 'cedro#1'] }]).state;
   expect(mid.nursery.toSorted()).toEqual(['acero#1', 'farnia#1', 'olmo#1']);
   expect(kinds(mid)).toEqual(['plant']);
-  const end = play(mid, { type: 'plant', card: 'salice#1' }).state;
+  const end = play(mid, [0, { type: 'plant', card: 'salice#1' }]).state;
   expect(end.players[0]!.planted).toEqual(['salice#1']);
   expect(end.players[0]!.hand).toHaveLength(2);
-  expect(currentActor(end)).toBe(1);
 });
 
-test('移栽：互换；一方没有植物时不能发动', () => {
-  const s = setup({ parks: ['cave', 'nord', 'stella'], hands: [['robinia']], planted: [['farnia'], ['olmo'], []] });
-  const opts = legalActions(s).filter((a) => a.type === 'skill');
-  expect(opts).toHaveLength(1);
-  const ask = play(s, opts[0]!).state;
-  expect(currentActor(ask)).toBe(1);
-  expect(kinds(ask)).toEqual(['respond_pass']); // 没有庇护也照样询问
-  const done = play(ask, { type: 'respond', with: 'pass' }).state;
-  expect(done.players[0]!.planted).toEqual(['olmo#1']);
-  expect(done.players[1]!.planted).toEqual(['farnia#1']);
-  expect(kinds(setup({ parks: ['cave', 'nord', 'stella'], hands: [['robinia']], planted: [[], ['olmo'], []] }))).toEqual(['plant']);
-});
+test('移栽：互换；没有庇护也照样询问；可被手里的庇护抵消，扣下的牌不能响应', () => {
+  const s = setup({ parks: ['sempione', 'nord', 'stella'], hands: [['robinia'], ['platano', 'acero']], planted: [['farnia'], ['olmo'], []] });
+  const swap: Step = [0, { type: 'skill', skill: 'trapianto', own: 'farnia#1', target: 1, theirs: 'olmo#1' }];
+  const ask = play(reveal(s, { 0: ['robinia#1:skill'], 1: ['platano#1:plant'] }).state, swap).state;
+  expect(legalActions(ask, 1)).toEqual([{ type: 'respond', with: 'pass' }, { type: 'respond', with: 'protezione', card: 'acero#1' }]);
 
-test('庇护在他人回合抵消移栽，两张牌都进弃牌堆', () => {
-  const s = setup({ parks: ['sempione', 'nord', 'stella'], hands: [['robinia'], ['platano']], planted: [['farnia'], ['olmo'], []] });
-  const { state, events } = play(s,
-    { type: 'skill', skill: 'trapianto', card: 'robinia#1', own: 'farnia#1', target: 1, theirs: 'olmo#1' },
-    { type: 'respond', with: 'protezione', card: 'platano#1' });
-  expect(state.players.map((p) => p.planted)).toEqual([['farnia#1'], ['olmo#1'], []]);
-  expect(state.discard).toEqual(['robinia#1', 'platano#1']);
-  expect(events.map((e) => e.type)).toContain('blocked');
-});
+  const done = play(ask, [1, { type: 'respond', with: 'pass' }]).state;
+  expect([done.players[0]!.planted, done.players[1]!.planted]).toEqual([['olmo#1'], ['platano#1', 'farnia#1']]);
+  const blocked = play(ask, [1, { type: 'respond', with: 'protezione', card: 'acero#1' }]);
+  expect(blocked.state.players[0]!.planted).toEqual(['farnia#1']);
+  expect(blocked.state.discard).toEqual(['robinia#1', 'acero#1']);
+  expect(blocked.events.map((e) => e.type)).toContain('blocked');
 
-test('庇护不能在自己回合主动发动', () => {
-  expect(kinds(setup({ parks: ['cave', 'nord', 'stella'], hands: [['platano', 'olmo']] }))).toEqual(['plant']);
+  const bare = setup({ parks: ['sempione', 'nord', 'stella'], hands: [['robinia'], ['platano']], planted: [['farnia'], ['olmo'], []] });
+  const only = play(reveal(bare, { 0: ['robinia#1:skill'], 1: ['platano#1:plant'] }).state, swap).state;
+  expect(legalActions(only, 1)).toEqual([{ type: 'respond', with: 'pass' }]);
 });
 
 test('牌堆用尽时重洗；两堆皆空时跳过抽牌和补牌', () => {
-  const s = setup({ parks: ['cave', 'sempione', 'stella'], hands: [['olmo']], nursery: ['salice', 'cedro', 'acero'], discard: ['farnia', 'tiglio', 'carpino'], emptyDeck: true });
-  const r = play(s, { type: 'plant', card: 'olmo#1' });
+  const s = setup({ parks: three, hands: [[], [], []], nursery, discard: ['farnia', 'tiglio', 'carpino'], emptyDeck: true });
+  s.next = 'round';
+  const r = advance(s);
   expect(r.events.map((e) => e.type)).toContain('deck_reshuffled');
-  expect(r.state.discard).toEqual([]);
-  expect(r.state.deck).toHaveLength(2);
-  expect(r.state.players[1]!.hand).toHaveLength(1);
+  expect([r.state.discard, r.state.deck]).toEqual([[], []]);
+  expect(r.state.players.map((p) => p.hand.length)).toEqual([1, 1, 1]);
 
-  const empty = setup({ parks: ['cave', 'sempione', 'stella'], hands: [['olmo'], [], ['acero']], nursery: ['salice'], emptyDeck: true });
-  const e = play(empty, { type: 'plant', card: 'olmo#1' }).state;
-  expect(e.players[1]!.hand).toEqual([]); // 没抽到牌
-  const took = play(e, { type: 'ability', ability: 'take_from_nursery', take: 'salice#1' }).state;
-  expect(took.nursery).toEqual([]); // 无牌可补
-  expect(kinds(took)).toEqual(['plant']);
-});
-
-test('交易：三步同意，每人每轮一次，失败不算完成', () => {
-  let s = opened({ playerCount: 3, seed: 5 });
-  const a = currentActor(s)!;
-  const b = (a + 1) % 3;
-  const give = s.players[a]!.hand[0]!;
-  const get = s.players[b]!.hand[0]!;
-  s = play(s, { type: 'trade_propose', to: b, give }).state;
-  expect(currentActor(s)).toBe(b);
-  const other = (a + 2) % 3;
-  expect(viewFor(s, other).pending).toEqual({ type: 'trade_hidden', from: a, to: b });
-
-  const failed = play(s, { type: 'trade_answer', give: null }).state;
-  expect(failed.players.map((p) => p.trades)).toEqual([0, 0, 0]);
-  expect(currentActor(failed)).toBe(b);
-  const refused = play(s, { type: 'trade_answer', give: get }, { type: 'trade_confirm', accept: false }).state;
-  expect(refused.players[a]!.hand).toContain(give);
-
-  const done = play(s, { type: 'trade_answer', give: get }, { type: 'trade_confirm', accept: true }).state;
-  expect(done.players[a]!.hand).toContain(get);
-  expect(done.players[b]!.hand).toContain(give);
-  // 只剩一人未交易，无人可换，直接进入行动阶段
-  expect(done.phase).toBe('turn');
-  expect(currentActor(done)).toBe(a);
+  const empty = setup({ parks: three, hands: [['tiglio'], [], []], nursery: ['salice'], emptyDeck: true });
+  const took = play(reveal(empty, { 0: ['tiglio#1:skill'] }).state, [0, { type: 'skill', skill: 'propagazione', take: 'salice#1' }]).state;
+  expect(took.nursery).toEqual(['tiglio#1']); // 弃掉的这张被洗回，补进苗圃
+  const dry = structuredClone(empty);
+  Object.assign(dry, { next: 'round' });
+  expect(advance(dry).state.players.map((p) => p.hand.length)).toEqual([1, 0, 0]);
 });
 
 test('玩家视角不含隐藏信息', () => {
-  const s = opened({ playerCount: 4, seed: 9 });
-  const { ruleset: _, ...view } = viewFor(s, 0);
-  const text = JSON.stringify(view);
-  for (const c of [...s.deck, ...s.players.slice(1).flatMap((p) => p.hand)]) expect(text).not.toContain(`"${c}"`);
-  for (const e of s.eventDeck) expect(text).not.toContain(e);
+  let s = opened({ playerCount: 4, seed: 9 });
+  const secret = (): void => {
+    const { ruleset: _, ...view } = viewFor(s, 0);
+    const text = JSON.stringify(view);
+    const hidden = [...s.deck, ...s.players.slice(1).flatMap((p) => [...p.hand, ...(s.phase === 'commit' ? p.placed.map((x) => x.card) : [])])];
+    for (const c of hidden) expect(text).not.toContain(`"${c}"`);
+    for (const e of s.eventDeck) expect(text).not.toContain(e);
+  };
+  secret();
+  const caller = s.startPlayer;
+  const { hand } = s.players[caller]!;
+  s = play(s, call(caller, hand[0]!, 'ombra')).state;
+  const first = waitingFor(s)[0]!;
+  s = play(s, [first, legalActions(s, first).at(-1)!]).state; // 有合适的牌就响应
+  while (s.pending) s = play(s, [waitingFor(s)[0]!, legalActions(s, waitingFor(s)[0]!)[0]!]).state;
+  secret();
+  while (s.phase === 'trade') s = play(s, done(waitingFor(s)[0]!)).state;
+  for (const i of [1, 2, 3]) s = play(s, [i, legalActions(s, i).find((a): a is Action & { type: 'place' } => a.type === 'place')!], [i, { type: 'ready' }]).state;
+  secret();
   expect(redactEvent({ type: 'drew', player: 1, card: 'olmo#1', visibleTo: [1] }, 0)).toEqual({ type: 'drew', player: 1 });
 });

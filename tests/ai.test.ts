@@ -1,14 +1,14 @@
 import { expect, test } from 'vitest';
-import { chooseAction } from '../src/ai/index.ts';
-import { applyAction, createRuleset, legalActions, viewFor, type GameState } from '../src/engine/index.ts';
+import { chooseAction, type Style } from '../src/ai/index.ts';
+import { createRuleset, legalActions, viewFor, type Action, type GameState } from '../src/engine/index.ts';
 import { mergeReports, playGame, simulate } from '../sim/simulate.ts';
-import { setup } from './helpers.ts';
+import { play, reveal, setup } from './helpers.ts';
 
-const pick = (s: GameState, player = 0) => chooseAction(viewFor(s, player), legalActions(s), 'full', { rng: 1 });
+const pick = (s: GameState, player = 0, style: Style = 'full', seed = 1) => chooseAction(viewFor(s, player), legalActions(s, player), style, { rng: seed });
 
-test('两种电脑玩家都能打完3–6人局，且同种子结果相同', () => {
+test('各档电脑玩家都能打完3–6人局，且同种子结果相同', () => {
   const ruleset = createRuleset();
-  for (const players of [3, 4, 5, 6]) for (const style of ['greedy', 'full'] as const) for (let i = 0; i < 4; i++) {
+  for (const players of [3, 4, 5, 6]) for (const style of ['greedy', 'easy', 'full'] as const) for (let i = 0; i < 3; i++) {
     const o = { ruleset, players, style, seed: `t${i}` };
     const a = playGame(o);
     expect(a.phase).toBe('over');
@@ -16,29 +16,77 @@ test('两种电脑玩家都能打完3–6人局，且同种子结果相同', () 
   }
 });
 
-test('电脑玩家的选择不受隐藏信息影响', () => {
-  const s = setup({ hands: [['farnia', 'cedro', 'robinia'], ['olmo', 'acero']], planted: [['olmo'], ['farnia'], []], nursery: ['salice', 'tiglio', 'carpino'] });
-  const other = structuredClone(s);
-  other.deck.reverse();
-  other.eventDeck.reverse();
-  const swap = other.players[1]!.hand;
-  other.players[1]!.hand = other.deck.splice(0, 2);
-  other.deck.push(...swap);
-  expect(pick(other)).toEqual(pick(s));
+test('电脑玩家的选择不受隐藏信息影响：手牌、牌堆、事件堆、别人扣下的牌面', () => {
+  const base = { hands: [['farnia', 'cedro', 'robinia'], ['olmo', 'acero', 'tiglio']], planted: [['olmo'], ['farnia'], []], nursery: ['salice', 'tiglio', 'carpino'] };
+  const scramble = (s: GameState): GameState => {
+    const t = structuredClone(s);
+    t.deck.reverse();
+    t.eventDeck.reverse();
+    const rival = t.players[1]!;
+    const old = [...rival.hand, ...rival.placed.map((p) => p.card)];
+    rival.hand = t.deck.splice(0, rival.hand.length);
+    rival.placed = rival.placed.map((p) => ({ ...p, card: t.deck.shift()! }));
+    t.deck.push(...old);
+    return t;
+  };
+  const trade = setup(base);
+  expect(pick(scramble(trade))).toEqual(pick(trade));
+  const commit = play(setup({ ...base, phase: 'commit' }), [1, { type: 'place', card: 'olmo#2', use: 'plant' }]).state;
+  expect(pick(scramble(commit))).toEqual(pick(commit));
 });
 
-test('电脑玩家种下完成目标的牌，并用庇护保住要紧的植物', () => {
-  const s = setup({ parks: ['cave', 'sempione', 'portello'], event: 'lavori_pubblici', hands: [['farnia', 'platano']], planted: [['olmo', 'farnia'], [], []] });
-  s.round = 5;
-  expect(pick(s)).toEqual({ type: 'plant', card: 'farnia#1' });
+test('电脑玩家扣下完成目标的牌，并用庇护保住要紧的植物', () => {
+  const s = setup({ parks: ['cave', 'sempione', 'portello'], phase: 'commit', round: 5, event: 'lavori_pubblici', hands: [['farnia', 'platano']], planted: [['olmo', 'farnia'], [], []] });
+  expect(pick(s)).toEqual({ type: 'place', card: 'farnia#1', use: 'plant' });
 
-  const t = setup({ parks: ['portello', 'nord', 'cave'], hands: [['robinia'], ['platano']], planted: [['cedro'], ['farnia', 'olmo', 'farnia'], []] });
-  t.round = 5;
-  const asked = applyAction(t, { type: 'skill', skill: 'trapianto', card: 'robinia#1', own: 'cedro#1', target: 1, theirs: 'olmo#1' }).state;
+  const t = setup({ parks: ['portello', 'nord', 'cave'], round: 5, hands: [['robinia'], ['platano']], planted: [['cedro'], ['farnia', 'olmo', 'farnia'], []] });
+  const asked = play(reveal(t, { 0: ['robinia#1:skill'] }).state, [0, { type: 'skill', skill: 'trapianto', own: 'cedro#1', target: 1, theirs: 'olmo#1' }]).state;
   expect(pick(asked, 1)).toEqual({ type: 'respond', with: 'protezione', card: 'platano#1' });
 });
 
-test('模拟统计自洽，分片合并等于相加', () => {
+test('里程碑的选择随局面变化：前期拿能力，够3个或到后期拿分，也会等待', () => {
+  const at = (round: number, planted: string[], event = 'topi'): Action =>
+    pick(reveal(setup({ parks: ['cave', 'sempione', 'stella', 'portello'], round, event, hands: [['tiglio', 'robinia']], planted: [planted, [], [], []] }), {}).state);
+  expect(at(1, ['farnia', 'olmo'], 'fashion_week')).toMatchObject({ choice: 'ability' });
+  expect(at(5, ['farnia', 'tiglio', 'robinia'])).toMatchObject({ attribute: 'habitat', choice: 'points' });
+  const seen = new Set<string>();
+  for (const round of [1, 2, 3, 4, 5]) for (const p of [['farnia', 'frassino'], ['salice', 'cedro'], ['betulla', 'ginkgo'], ['farnia', 'olmo']]) seen.add(at(round, p).type);
+  expect([...seen].sort()).toEqual(['milestone', 'milestone_pass']);
+});
+
+test('“轻松”偶尔选次优，“普通”始终选最好的', () => {
+  const s = setup({ parks: ['cave', 'sempione', 'portello'], phase: 'commit', round: 5, event: 'lavori_pubblici', hands: [['farnia', 'platano', 'cedro']], planted: [['olmo', 'farnia'], [], []] });
+  const picks = (style: Style) => Array.from({ length: 60 }, (_, i) => JSON.stringify(pick(s, 0, style, i * 7919)));
+  expect(new Set(picks('full')).size).toBe(1);
+  const slips = picks('easy').filter((x) => x !== picks('full')[0]).length;
+  expect(slips).toBeGreaterThan(5);
+  expect(slips).toBeLessThan(40);
+});
+
+test('电脑用没用的牌喊价换目标属性；划算才响应，不帮领先者', () => {
+  const s = setup({ parks: ['cave', 'forlanini', 'stella'], round: 5, event: 'topi', hands: [['ginkgo', 'cedro'], ['salice', 'ontano', 'farnia'], ['olmo', 'tiglio']], planted: [['farnia', 'ontano'], ['frassino'], ['betulla']] });
+  const a = pick(s);
+  expect(a.type).toBe('call');
+  expect(['acqua', 'habitat']).toContain(a.type === 'call' && a.want);
+
+  // Cave 拿没用的银杏换自己的目标牌：响应；反过来：不响应
+  const t = setup({ parks: ['stella', 'cave', 'nord'], round: 5, event: 'topi', hands: [['taxodio', 'cedro'], ['ginkgo'], []], planted: [['betulla'], ['farnia', 'ontano'], []] });
+  const good = play(t, [0, { type: 'call', give: 'taxodio#1', want: 'pioniere' }]).state;
+  expect(pick(good, 1)).toEqual({ type: 'call_answer', give: 'ginkgo#1' });
+  const u = setup({ parks: ['stella', 'cave', 'nord'], round: 5, event: 'topi', hands: [['cedro'], ['taxodio'], []], planted: [['betulla'], ['farnia', 'ontano'], []] });
+  const bad = play(u, [0, { type: 'call', give: 'cedro#1', want: 'acqua' }]).state;
+  expect(pick(bad, 1)).toEqual({ type: 'call_answer', give: null });
+
+  // 两份同样的响应，选不领先的那位
+  for (const leader of [1, 2]) {
+    const v = setup({ parks: ['cave', 'boscoincitta', 'nord'], round: 5, event: 'topi', hands: [['frassino'], ['tiglio'], ['tiglio']], planted: [['olmo'], ['salice', 'acero'], ['salice', 'acero']] });
+    v.players[leader]!.eventPoints = 6;
+    const both = play(v, [0, { type: 'call', give: 'frassino#1', want: 'habitat' }], [1, { type: 'call_answer', give: 'tiglio#1' }], [2, { type: 'call_answer', give: 'tiglio#2' }]).state;
+    expect(pick(both)).toEqual({ type: 'call_choose', player: 3 - leader });
+  }
+});
+
+test('模拟统计自洽，分片合并等于相加；指定公园每局都在场且座位轮换', () => {
   const o = { ruleset: createRuleset(), players: 4, games: 20, style: 'full' as const };
   const a = simulate({ ...o, seed: 'a' });
   const b = simulate({ ...o, seed: 'b' });
@@ -49,4 +97,5 @@ test('模拟统计自洽，分片合并等于相加', () => {
   expect(m.seatWins.reduce((x, y) => x + y)).toBeCloseTo(40);
   expect([m.games, m.players]).toEqual([40, 4]);
   expect(m.skills.propagazione).toBe(a.skills.propagazione + b.skills.propagazione);
+  expect(simulate({ ...o, seed: 'a', park: 'cave' }).parks.cave!.games).toBe(20);
 });

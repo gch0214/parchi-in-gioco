@@ -25,6 +25,8 @@ export interface Park {
   role: string;
   goals: readonly Attribute[];
   ability: string;
+  /** 专属技能的使用时机（说明文字）。 */
+  when: string;
 }
 
 export type EventEffect = (
@@ -43,11 +45,12 @@ export interface CityEvent {
 }
 
 export type AbilityRule =
-  | { type: 'take_from_nursery'; requiresTrade?: boolean }
+  | { type: 'refresh_nursery' }
   | { type: 'event_bonus'; points: number }
-  | { type: 'extra_plant'; cards: number }
+  | { type: 'discard_extra_plant'; discard: number; cards: number }
+  | { type: 'draw_discard'; cards: number }
   | { type: 'block' }
-  | { type: 'take_from_discard' }
+  | { type: 'swap_discard' }
   | { type: 'order_events'; cards: number }
   | { type: 'exchange'; maxCards: number };
 
@@ -73,7 +76,12 @@ export interface Config {
   /** 数量 → 分数；取满足条件的最高一档，不累加。 */
   goal_points: Record<string, number>;
   milestone_enabled: boolean;
-  milestone_threshold: number;
+  /** 人数 → 每种属性的里程碑名额，拿能力和拿分共用。 */
+  milestone_slots: Record<string, number>;
+  /** 每人每轮最多占领几个。 */
+  milestones_per_round: number;
+  milestone_ability_threshold: number;
+  milestone_points_threshold: number;
   milestone_points: number;
   /** 每多少张剩余手牌得1分；0 表示不计分。 */
   hand_cards_per_point: number;
@@ -101,53 +109,70 @@ export interface Ruleset {
 
 // ---------- 状态 ----------
 
+export type MilestoneChoice = 'points' | 'ability';
+
+/** 扣牌的用途，也就是牌的方向：plant 横放，skill 竖放。方向公开，牌面保密。 */
+export type Use = 'plant' | 'skill';
+export interface Placement { card: CardId; use: Use }
+
 export interface PlayerState {
   park: ParkId;
   hand: CardId[];
   planted: CardId[];
+  /** 已扣下、尚未结算的牌。 */
+  placed: Placement[];
   eventPoints: number;
   /** 各属性里程碑的选择；未触发则没有该项。 */
   milestones: Partial<Record<Attribute, MilestoneChoice>>;
   milestonePoints: number;
   abilityUsed: boolean;
-  /** 本轮已完成的交易次数 / 已提议的次数。 */
-  trades: number;
-  proposals: number;
   /** 发动 Portello 技能后，自己知道的后续事件（按公布顺序）。 */
   knownEvents: EventId[];
-}
-
-export type MilestoneChoice = 'points' | 'ability';
-
-export type Phase = 'opening' | 'trade' | 'turn' | 'event' | 'over';
-
-export interface TurnState {
-  /** 尚可进行苗圃交换。 */
-  exchangeOpen: boolean;
-  /** 尚未使用“种植或发动技能”的那次行动。 */
-  actionLeft: boolean;
-  /** 尚可额外种植的张数。 */
+  // 以下每轮重置
+  /** 本轮已完成的玩家交易次数。 */
+  trades: number;
+  /** 本轮已用掉喊价机会。 */
+  called: boolean;
+  /** 本轮已与苗圃交换。 */
+  exchanged: boolean;
+  /** 本轮可额外扣下用于种植的张数。 */
   extraPlants: number;
-  /** 已经种植或发动过技能；为真后才可结束回合。 */
-  acted: boolean;
+  /** 自己的交易回合已结束；仍可响应别人的喊价。 */
+  doneTrading: boolean;
+  /** 已确认扣牌。 */
+  ready: boolean;
 }
 
-/** 等待某位玩家作出的决定。没有 pending 时，由当前阶段的 cursor 决定行动者。 */
+/** 每轮依次经过 draw → trade → commit → reveal → milestone → event。 */
+export type Phase = 'opening' | 'draw' | 'trade' | 'commit' | 'reveal' | 'milestone' | 'event' | 'over';
+
+/** 对喊价的响应。 */
+export interface Offer { player: PlayerId; give: CardId }
+
+/** 等待某一位玩家作出的决定。为 null 时，看阶段和 next。 */
 export type Pending =
-  | { type: 'trade_answer'; from: PlayerId; to: PlayerId; give: CardId }
-  | { type: 'trade_confirm'; from: PlayerId; to: PlayerId; give: CardId; get: CardId }
-  | { type: 'must_plant'; player: PlayerId }
-  | { type: 'order_events'; player: PlayerId }
-  | { type: 'trapianto'; from: PlayerId; to: PlayerId; own: CardId; theirs: CardId }
   /** 开局种植；chosen 在全部选完前保密。 */
   | { type: 'opening'; queue: PlayerId[]; chosen: (CardId[] | null)[] }
-  /** 森林能力：多抽之后弃牌。 */
-  | { type: 'draw_discard'; player: PlayerId; cards: number }
+  /** 多抽之后弃牌（森林能力、Boscoincittà）。 */
+  | { type: 'draw_discard'; queue: { player: PlayerId; cards: number }[] }
+  /** 喊价：公开 give，想要带 want 的牌。queue 中的玩家依次作答，答案保密。 */
+  | { type: 'call'; from: PlayerId; give: CardId; want: Attribute; queue: PlayerId[]; answers: Offer[] }
+  /** 所有人都答完，喊价者选一张。 */
+  | { type: 'call_choice'; from: PlayerId; give: CardId; want: Attribute; answers: Offer[] }
+  /** 回合已过的玩家响应成交后，可立即发动“完成交易后”的专属技能。 */
+  | { type: 'after_trade'; player: PlayerId }
+  | { type: 'order_events'; player: PlayerId }
+  /** 亮牌后结算技能；目标此时才选。 */
+  | { type: 'skill'; player: PlayerId; skill: SkillId; card: CardId }
+  | { type: 'must_plant'; player: PlayerId }
+  | { type: 'trapianto'; from: PlayerId; to: PlayerId; own: CardId; theirs: CardId }
+  /** 里程碑阶段：队首玩家可再占领 left 个。 */
+  | { type: 'milestone'; queue: PlayerId[]; left: number }
   | { type: 'storm'; queue: PlayerId[] }
   | { type: 'event_bonus'; queue: PlayerId[] };
 
-/** turn：继续当前回合；skill：先结算“发动技能后抽牌”，再继续回合；start：开始第一轮。 */
-export type Resume = 'turn' | 'skill' | 'start';
+/** 不需要玩家决定、由系统推进的一步。单独列出，方便界面控制节奏。 */
+export type NextStep = 'reveal' | 'event' | 'round';
 
 export interface GameState {
   /** 只读引用，整局不变。 */
@@ -157,13 +182,11 @@ export interface GameState {
   round: number;
   phase: Phase;
   startPlayer: PlayerId;
-  /** 本阶段已轮到第几位（相对起始玩家）。 */
-  cursor: number;
-  turn: TurnState | null;
   pending: Pending | null;
-  /** 等待选择的里程碑，优先于其他决定；全部选完后从 resume 继续。 */
-  milestones: { player: PlayerId; attribute: Attribute }[];
-  resume: Resume | null;
+  /** 还没结算技能的玩家；正在结算的是 acting。 */
+  skillQueue: PlayerId[];
+  acting: PlayerId | null;
+  next: NextStep | null;
   players: PlayerState[];
   /** 牌堆与事件堆：数组末尾是最上面一张。 */
   deck: CardId[];
@@ -176,6 +199,7 @@ export interface GameState {
 }
 
 export interface LogEntry {
+  /** SYSTEM 表示系统推进。 */
   player: PlayerId;
   action: Action;
 }
@@ -185,55 +209,80 @@ export interface LogEntry {
 export type Action =
   | { type: 'open'; cards: CardId[] }
   | { type: 'milestone'; attribute: Attribute; choice: MilestoneChoice }
-  | { type: 'trade_pass' }
-  | { type: 'trade_propose'; to: PlayerId; give: CardId }
-  /** give 为 null 表示拒绝。 */
-  | { type: 'trade_answer'; give: CardId | null }
-  | { type: 'trade_confirm'; accept: boolean }
+  /** 这轮先不占。 */
+  | { type: 'milestone_pass' }
+  | { type: 'discard'; cards: CardId[] }
+  // 交易阶段
+  | { type: 'call'; give: CardId; want: Attribute }
+  /** give 为 null 表示不响应。 */
+  | { type: 'call_answer'; give: CardId | null }
+  /** player 为 null 表示全部拒绝。 */
+  | { type: 'call_choose'; player: PlayerId | null }
   | { type: 'exchange'; give: CardId[]; take: CardId[] }
-  | { type: 'plant'; card: CardId }
-  | { type: 'skill'; skill: 'propagazione'; card: CardId; take: CardId }
-  | { type: 'skill'; skill: 'rigenerazione'; card: CardId; take: CardId }
-  | { type: 'skill'; skill: 'trapianto'; card: CardId; own: CardId; target: PlayerId; theirs: CardId }
-  | { type: 'skill'; skill: 'scambio'; card: CardId; give: CardId[]; take: CardId[] }
-  | { type: 'ability'; ability: 'take_from_nursery'; take: CardId }
-  | { type: 'ability'; ability: 'take_from_discard'; take: CardId }
-  | { type: 'ability'; ability: 'exchange'; give: CardId[]; take: CardId[] }
-  | { type: 'ability'; ability: 'extra_plant' }
+  /** 结束自己的交易回合（没喊价就是跳过）。 */
+  | { type: 'trade_done' }
+  // 扣牌阶段
+  | { type: 'place'; card: CardId; use: Use }
+  | { type: 'unplace'; card: CardId }
+  | { type: 'ready' }
+  | { type: 'unready' }
+  // 公园专属技能
+  | { type: 'ability'; ability: 'refresh_nursery' }
+  | { type: 'ability'; ability: 'draw_discard' }
+  | { type: 'skip_ability' }
   | { type: 'ability'; ability: 'order_events' }
+  | { type: 'ability'; ability: 'swap_discard'; give: CardId; take: CardId }
+  | { type: 'ability'; ability: 'exchange'; give: CardId[]; take: CardId[] }
+  | { type: 'ability'; ability: 'discard_extra_plant'; cards: CardId[] }
   /** 按公布顺序排列。 */
   | { type: 'order_events'; order: EventId[] }
-  | { type: 'end_turn' }
-  /** 对移栽或负面事件的响应。 */
+  // 技能结算
+  | { type: 'skill'; skill: 'propagazione'; take: CardId }
+  | { type: 'skill'; skill: 'rigenerazione'; take: CardId }
+  | { type: 'skill'; skill: 'trapianto'; own: CardId; target: PlayerId; theirs: CardId }
+  | { type: 'skill'; skill: 'scambio'; give: CardId[]; take: CardId[] }
+  /** 放弃这次技能，牌照样弃掉。 */
+  | { type: 'skip_skill' }
+  | { type: 'plant'; card: CardId }
+  // 响应与事件
   | { type: 'respond'; with: 'pass' }
   | { type: 'respond'; with: 'protezione'; card: CardId }
   | { type: 'respond'; with: 'ability' }
-  | { type: 'discard'; cards: CardId[] }
   | { type: 'lose_planted'; cards: CardId[] }
-  | { type: 'event_bonus'; use: boolean };
+  | { type: 'event_bonus'; use: boolean }
+  /** 系统推进 next。 */
+  | { type: 'advance' };
 
 // ---------- 过程事件（供界面播报和模拟统计） ----------
 
 export type EventBody =
   | { type: 'opened'; player: PlayerId; cards: CardId[] }
-  | { type: 'milestone'; player: PlayerId; attribute: Attribute; choice: MilestoneChoice }
-  /** 长期能力实际发挥了作用。 */
-  | { type: 'perk'; player: PlayerId; attribute: Attribute }
   | { type: 'event_revealed'; round: number; event: EventId }
-  | { type: 'trade_proposed'; player: PlayerId; to: PlayerId; give?: CardId }
-  | { type: 'trade_failed'; player: PlayerId; to: PlayerId }
-  | { type: 'trade_done'; player: PlayerId; to: PlayerId; give?: CardId; get?: CardId }
   | { type: 'drew'; player: PlayerId; card?: CardId }
   | { type: 'deck_reshuffled'; cards: number }
-  | { type: 'exchanged'; player: PlayerId; give: CardId[]; take: CardId[] }
+  | { type: 'called'; player: PlayerId; give: CardId; want: Attribute }
+  | { type: 'call_failed'; player: PlayerId }
+  /** 只有双方知道 get。 */
+  | { type: 'trade_done'; player: PlayerId; to: PlayerId; give: CardId; get?: CardId }
+  | { type: 'exchanged'; player: PlayerId; give: CardId[]; take: CardId[]; with: 'nursery' | 'discard' }
+  | { type: 'nursery_refreshed'; player: PlayerId; cards: CardId[] }
+  | { type: 'events_seen'; player: PlayerId; events?: EventId[] }
+  | { type: 'commit_started' }
+  | { type: 'placed'; player: PlayerId; use: Use; card?: CardId }
+  | { type: 'revealed'; placements: { player: PlayerId; cards: Placement[] }[] }
   | { type: 'planted'; player: PlayerId; card: CardId; from: 'hand' | 'nursery' | 'discard' }
   | { type: 'skill_used'; player: PlayerId; skill: SkillId; card: CardId }
+  | { type: 'skill_failed'; player: PlayerId; skill: SkillId; card: CardId; reason: 'no_target' | 'skipped' }
   | { type: 'ability_used'; player: PlayerId; park: ParkId }
-  | { type: 'took'; player: PlayerId; card: CardId; from: 'nursery' | 'discard' }
-  | { type: 'events_seen'; player: PlayerId; events?: EventId[] }
   | { type: 'trapianto_declared'; player: PlayerId; to: PlayerId; own: CardId; theirs: CardId }
   | { type: 'trapianto_done'; player: PlayerId; to: PlayerId; own: CardId; theirs: CardId }
   | { type: 'blocked'; player: PlayerId; by: 'protezione' | 'ability'; what: 'trapianto' | 'event' }
+  | { type: 'milestone'; player: PlayerId; attribute: Attribute; choice: MilestoneChoice }
+  /** 够格，但名额已被占满（每轮各报一次）。 */
+  | { type: 'milestone_missed'; player: PlayerId; attribute: Attribute }
+  | { type: 'milestone_passed'; player: PlayerId }
+  /** 长期能力实际发挥了作用。 */
+  | { type: 'perk'; player: PlayerId; attribute: Attribute }
   | { type: 'points'; player: PlayerId; points: number; reason: 'event' | 'ability' }
   | { type: 'discarded'; player: PlayerId; cards: CardId[] }
   | { type: 'lost_planted'; player: PlayerId; cards: CardId[] }

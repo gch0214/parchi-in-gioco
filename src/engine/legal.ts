@@ -1,26 +1,38 @@
-import { activePerk } from './milestones.ts';
+import { activePerk, qualified, slotsLeft } from './milestones.ts';
+import { ATTRIBUTES } from './ruleset.ts';
 import type { Action, CardId, EventId, GameState, PlayerId } from './types.ts';
 
-/** 当前应作决定的玩家；游戏结束时为 null。任何时刻最多只有一位。 */
-export function currentActor(s: GameState): PlayerId | null {
-  if (s.milestones.length > 0) return s.milestones[0]!.player;
+/** 系统推进（亮牌、结算事件、进入下一轮）时使用的“玩家”编号。 */
+export const SYSTEM: PlayerId = -1;
+
+/**
+ * 对局正在等谁。扣牌阶段可能同时等多位玩家，先后不限；其余时候只等一位。
+ * 返回 [SYSTEM] 表示只需系统推进；游戏结束时为空。
+ */
+export function waitingFor(s: GameState): PlayerId[] {
   const p = s.pending;
   if (p) {
     switch (p.type) {
-      case 'trade_answer':
       case 'trapianto':
-        return p.to;
-      case 'trade_confirm':
-        return p.from;
+        return [p.to];
+      case 'call_choice':
+        return [p.from];
+      case 'after_trade':
       case 'must_plant':
       case 'order_events':
+      case 'skill':
+        return [p.player];
       case 'draw_discard':
-        return p.player;
+        return [p.queue[0]!.player];
       default:
-        return p.queue[0]!;
+        return [p.queue[0]!];
     }
   }
-  return s.phase === 'trade' || s.phase === 'turn' ? seatAt(s, s.cursor) : null;
+  if (s.next) return [SYSTEM];
+  const seats = s.players.map((_, i) => seatAt(s, i));
+  if (s.phase === 'trade') return seats.filter((i) => !s.players[i]!.doneTrading).slice(0, 1);
+  if (s.phase === 'commit') return seats.filter((i) => !s.players[i]!.ready);
+  return [];
 }
 
 export function seatAt(s: GameState, offset: number): PlayerId {
@@ -29,7 +41,7 @@ export function seatAt(s: GameState, offset: number): PlayerId {
 
 export function combinations<T>(items: readonly T[], k: number): T[][] {
   if (k === 0) return [[]];
-  const out: T[][] = []; // 张数不足时为空
+  const out: T[][] = [];
   for (let i = 0; i <= items.length - k; i++) {
     for (const rest of combinations(items.slice(i + 1), k - 1)) out.push([items[i]!, ...rest]);
   }
@@ -41,9 +53,9 @@ function permutations<T>(items: readonly T[]): T[][] {
   return items.flatMap((x, i) => permutations(items.filter((_, j) => j !== i)).map((r) => [x, ...r]));
 }
 
-function swaps(hand: readonly CardId[], nursery: readonly CardId[], max: number): { give: CardId[]; take: CardId[] }[] {
+function swaps(hand: readonly CardId[], nursery: readonly CardId[], max: number, min = 1): { give: CardId[]; take: CardId[] }[] {
   const out: { give: CardId[]; take: CardId[] }[] = [];
-  for (let k = 1; k <= Math.min(max, hand.length, nursery.length); k++) {
+  for (let k = min; k <= Math.min(max, hand.length, nursery.length); k++) {
     const takes = combinations(nursery, k);
     for (const give of combinations(hand, k)) for (const take of takes) out.push({ give, take });
   }
@@ -57,119 +69,121 @@ export function upcomingEvents(s: GameState, n: number): EventId[] {
 
 export function tradeLimit(s: GameState, id: PlayerId): number {
   const base = s.ruleset.config.trades_per_round;
-  return Math.max(base, base > 0 ? activePerk(s.ruleset, s.players[id]!, 'trades')?.trades ?? 0 : 0);
+  return base > 0 ? Math.max(base, activePerk(s.ruleset, s.players[id]!, 'trades')?.trades ?? 0) : 0;
 }
 
-function canTrade(s: GameState, id: PlayerId): boolean {
+/** 还能成交：没到上限，手里有牌。都是公开信息。 */
+export function canTrade(s: GameState, id: PlayerId): boolean {
   const p = s.players[id]!;
   return p.trades < tradeLimit(s, id) && p.hand.length > 0;
 }
 
 export function exchangeLimit(s: GameState, id: PlayerId): number {
-  const base = s.ruleset.abilities.nurseryExchangeCards;
-  return Math.max(base, activePerk(s.ruleset, s.players[id]!, 'nursery_exchange')?.cards ?? 0);
+  return Math.max(s.ruleset.abilities.nurseryExchangeCards, activePerk(s.ruleset, s.players[id]!, 'nursery_exchange')?.cards ?? 0);
 }
 
 export function nurseryExchangeBlocked(s: GameState): boolean {
   return s.ruleset.events[s.currentEvent]!.effect.block_nursery_trade === true;
 }
 
-/** 列出当前行动者的全部合法动作。界面和电脑玩家只能从中选择。 */
-export function legalActions(s: GameState): Action[] {
-  const actor = currentActor(s);
-  if (actor === null) return [];
-  if (s.milestones.length > 0) {
-    // 同时达标时，由该玩家决定先选哪一个
-    return s.milestones.filter((m) => m.player === actor).flatMap(({ attribute }): Action[] => [
-      { type: 'milestone', attribute, choice: 'points' }, { type: 'milestone', attribute, choice: 'ability' },
-    ]);
-  }
-  if (s.pending) return pendingActions(s, actor);
-  return s.phase === 'trade' ? tradeActions(s, actor) : turnActions(s, actor);
+/** 列出某位玩家此刻的全部合法动作；没轮到则为空。界面和电脑玩家只能从中选择。 */
+export function legalActions(s: GameState, player: PlayerId): Action[] {
+  if (player === SYSTEM) return waitingFor(s)[0] === SYSTEM ? [{ type: 'advance' }] : [];
+  const me = s.players[player];
+  if (!me) return [];
+  // 扣牌阶段：已确认的玩家在所有人确认之前可以撤回
+  if (s.phase === 'commit' && me.ready) return s.next || me.placed.length === 0 ? [] : [{ type: 'unready' }];
+  if (!waitingFor(s).includes(player)) return [];
+  if (s.pending) return pendingActions(s, player);
+  return s.phase === 'trade' ? tradeActions(s, player) : commitActions(s, player);
 }
 
-function tradeActions(s: GameState, actor: PlayerId): Action[] {
-  const out: Action[] = [{ type: 'trade_pass' }];
-  const me = s.players[actor]!;
-  if (!canTrade(s, actor) || me.proposals >= tradeLimit(s, actor)) return out;
-  s.players.forEach((_, to) => {
-    if (to !== actor && canTrade(s, to)) for (const give of me.hand) out.push({ type: 'trade_propose', to, give });
-  });
-  return out;
-}
-
-function turnActions(s: GameState, actor: PlayerId): Action[] {
-  const me = s.players[actor]!;
-  const t = s.turn!;
+function tradeActions(s: GameState, player: PlayerId): Action[] {
+  const me = s.players[player]!;
   const out: Action[] = [];
-
-  if (t.exchangeOpen) for (const { give, take } of swaps(me.hand, s.nursery, exchangeLimit(s, actor))) {
-    out.push({ type: 'exchange', give, take });
+  if (!me.called && canTrade(s, player) && s.players.some((_, i) => i !== player && canTrade(s, i))) {
+    for (const give of me.hand) for (const want of ATTRIBUTES) out.push({ type: 'call', give, want });
   }
-  if (t.actionLeft || t.extraPlants > 0) for (const card of me.hand) out.push({ type: 'plant', card });
-  if (t.actionLeft) for (const card of me.hand) skillActions(s, actor, card, out);
-  abilityActions(s, actor, out);
-  if (t.acted || me.hand.length === 0) out.push({ type: 'end_turn' });
-  return out;
-}
-
-function skillActions(s: GameState, actor: PlayerId, card: CardId, out: Action[]): void {
-  const { abilities, cards } = s.ruleset;
-  const me = s.players[actor]!;
-  const skill = cards[card]!.skill;
-  if (!abilities.skills[skill].enabled) return;
-  switch (skill) {
-    case 'protezione':
-      return; // 只能作为响应打出
-    case 'propagazione':
-      for (const take of s.nursery) out.push({ type: 'skill', skill, card, take });
-      return;
-    case 'rigenerazione':
-      for (const take of s.discard) out.push({ type: 'skill', skill, card, take });
-      return;
-    case 'trapianto':
-      s.players.forEach((other, target) => {
-        if (target === actor || activePerk(s.ruleset, other, 'shelter')) return;
-        for (const own of me.planted) for (const theirs of other.planted) {
-          out.push({ type: 'skill', skill, card, own, target, theirs });
-        }
-      });
-      return;
-    case 'scambio':
-      for (const x of swaps(me.hand.filter((c) => c !== card), s.nursery, abilities.skills.scambio.maxCards ?? 0)) {
-        out.push({ type: 'skill', skill, card, ...x });
-      }
+  if (!me.exchanged && !nurseryExchangeBlocked(s)) {
+    for (const x of swaps(me.hand, s.nursery, exchangeLimit(s, player))) out.push({ type: 'exchange', ...x });
   }
-}
-
-function abilityActions(s: GameState, actor: PlayerId, out: Action[]): void {
-  const me = s.players[actor]!;
-  const rule = s.ruleset.abilities.parks[me.park];
-  if (!rule || me.abilityUsed) return;
-  switch (rule.type) {
-    case 'take_from_nursery':
-      if (rule.requiresTrade && me.trades === 0) return;
-      for (const take of s.nursery) out.push({ type: 'ability', ability: rule.type, take });
-      return;
-    case 'take_from_discard':
-      for (const take of s.discard) out.push({ type: 'ability', ability: rule.type, take });
-      return;
-    case 'exchange':
-      for (const x of swaps(me.hand, s.nursery, rule.maxCards)) out.push({ type: 'ability', ability: rule.type, ...x });
-      return;
-    case 'extra_plant':
-      if (me.hand.length > 0) out.push({ type: 'ability', ability: rule.type });
-      return;
+  const rule = me.abilityUsed ? null : s.ruleset.abilities.parks[me.park];
+  switch (rule?.type) {
+    case 'refresh_nursery':
+      if (s.deck.length + s.discard.length > 0) out.push({ type: 'ability', ability: rule.type });
+      break;
+    case 'draw_discard':
+      if (me.trades > 0) out.push({ type: 'ability', ability: rule.type });
+      break;
+    case 'swap_discard':
+      for (const give of me.hand) for (const take of s.discard) out.push({ type: 'ability', ability: rule.type, give, take });
+      break;
     case 'order_events':
       if (s.eventDeck.length >= rule.cards) out.push({ type: 'ability', ability: rule.type });
-      return;
-    case 'block': // 在响应窗口中使用
-    case 'event_bonus': // 在获得事件积分时使用
+      break;
+    case 'exchange':
+      for (const x of swaps(me.hand, s.nursery, rule.maxCards)) out.push({ type: 'ability', ability: rule.type, ...x });
+  }
+  out.push({ type: 'trade_done' });
+  return out;
+}
+
+/** 可扣 1 + extraPlants 张，其中至多一张竖放（技能），其余横放。 */
+function commitActions(s: GameState, player: PlayerId): Action[] {
+  const me = s.players[player]!;
+  const { abilities, cards } = s.ruleset;
+  const out: Action[] = [];
+  const free = 1 + me.extraPlants - me.placed.length;
+  if (free > 0) {
+    const skillFree = !me.placed.some((p) => p.use === 'skill');
+    for (const card of me.hand) {
+      out.push({ type: 'place', card, use: 'plant' });
+      const skill = cards[card]!.skill;
+      if (skillFree && skill !== 'protezione' && abilities.skills[skill].enabled) out.push({ type: 'place', card, use: 'skill' });
+    }
+  }
+  for (const p of me.placed) out.push({ type: 'unplace', card: p.card });
+  const rule = me.abilityUsed ? null : abilities.parks[me.park];
+  // 弃牌之后，手里要够扣满所有名额，否则发动了也用不上
+  if (rule?.type === 'discard_extra_plant' && me.hand.length >= rule.discard + rule.cards + free) {
+    for (const c of combinations(me.hand, rule.discard)) out.push({ type: 'ability', ability: rule.type, cards: c });
+  }
+  if (me.placed.length > 0 || me.hand.length === 0) out.push({ type: 'ready' });
+  return out;
+}
+
+/** 够格且还有名额的里程碑。 */
+export function milestoneOptions(s: GameState, player: PlayerId): Extract<Action, { type: 'milestone' }>[] {
+  return qualified(s.ruleset, s.players[player]!)
+    .filter((q) => slotsLeft(s.ruleset, s.players, q.attribute) > 0)
+    .map((q) => ({ type: 'milestone', ...q }));
+}
+
+/** 亮牌后，某技能可选的目标。为空表示没有可用目标。 */
+function skillActions(s: GameState, player: PlayerId): Action[] {
+  const p = s.pending;
+  if (p?.type !== 'skill') return [];
+  const me = s.players[player]!;
+  switch (p.skill) {
+    case 'propagazione':
+      return s.nursery.map((take) => ({ type: 'skill', skill: 'propagazione', take }));
+    case 'rigenerazione':
+      return s.discard.map((take) => ({ type: 'skill', skill: 'rigenerazione', take }));
+    case 'trapianto':
+      return s.players.flatMap((other, target) =>
+        target === player || activePerk(s.ruleset, other, 'shelter') ? []
+          : me.planted.flatMap((own) => other.planted.map((theirs): Action => ({ type: 'skill', skill: 'trapianto', own, target, theirs }))));
+    case 'scambio':
+      // “最多两张”：可以一张都不换，直接种植
+      return me.hand.length === 0 ? []
+        : swaps(me.hand, s.nursery, s.ruleset.abilities.skills.scambio.maxCards ?? 0, 0).map((x) => ({ type: 'skill', skill: 'scambio', ...x }));
+    case 'protezione':
+      return [];
   }
 }
 
-function blockActions(s: GameState, actor: PlayerId): Action[] {
-  const me = s.players[actor]!;
+function blockActions(s: GameState, player: PlayerId): Action[] {
+  const me = s.players[player]!;
   const { abilities, cards } = s.ruleset;
   const out: Action[] = [];
   if (abilities.skills.protezione.enabled) for (const card of me.hand) {
@@ -179,24 +193,32 @@ function blockActions(s: GameState, actor: PlayerId): Action[] {
   return out;
 }
 
-function pendingActions(s: GameState, actor: PlayerId): Action[] {
+function pendingActions(s: GameState, player: PlayerId): Action[] {
   const p = s.pending!;
-  const me = s.players[actor]!;
+  const me = s.players[player]!;
   switch (p.type) {
     case 'opening':
       return combinations(me.hand, s.ruleset.config.starting_planted).map((cards) => ({ type: 'open', cards }));
     case 'draw_discard':
-      return combinations(me.hand, p.cards).map((cards) => ({ type: 'discard', cards }));
-    case 'trade_answer':
-      return [{ type: 'trade_answer', give: null }, ...me.hand.map((give): Action => ({ type: 'trade_answer', give }))];
-    case 'trade_confirm':
-      return [{ type: 'trade_confirm', accept: true }, { type: 'trade_confirm', accept: false }];
-    case 'must_plant':
-      return me.hand.map((card) => ({ type: 'plant', card }));
+      return combinations(me.hand, p.queue[0]!.cards).map((cards) => ({ type: 'discard', cards }));
+    case 'call':
+      return [{ type: 'call_answer', give: null }, ...me.hand.filter((c) => s.ruleset.cards[c]!.attributes.includes(p.want)).map((give): Action => ({ type: 'call_answer', give }))];
+    case 'call_choice':
+      return [{ type: 'call_choose', player: null }, ...p.answers.map((o): Action => ({ type: 'call_choose', player: o.player }))];
+    case 'after_trade':
+      return [{ type: 'ability', ability: 'draw_discard' }, { type: 'skip_ability' }];
     case 'order_events':
       return permutations(me.knownEvents).map((order) => ({ type: 'order_events', order }));
+    case 'skill': {
+      const options = skillActions(s, player);
+      return options.length ? [...options, { type: 'skip_skill' }] : [];
+    }
+    case 'must_plant':
+      return me.hand.map((card) => ({ type: 'plant', card }));
     case 'trapianto':
-      return [{ type: 'respond', with: 'pass' }, ...blockActions(s, actor)];
+      return [{ type: 'respond', with: 'pass' }, ...blockActions(s, player)];
+    case 'milestone':
+      return [...milestoneOptions(s, player), { type: 'milestone_pass' }];
     case 'event_bonus':
       return [{ type: 'event_bonus', use: true }, { type: 'event_bonus', use: false }];
     case 'storm': {
@@ -205,7 +227,7 @@ function pendingActions(s: GameState, actor: PlayerId): Action[] {
       return [
         ...combinations(me.hand, e.discard).map((cards): Action => ({ type: 'discard', cards })),
         ...combinations(me.planted, e.or_lose_planted).map((cards): Action => ({ type: 'lose_planted', cards })),
-        ...blockActions(s, actor),
+        ...blockActions(s, player),
       ];
     }
   }

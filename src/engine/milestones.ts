@@ -1,3 +1,4 @@
+import { ATTRIBUTES } from './ruleset.ts';
 import { countAttribute } from './scoring.ts';
 import type { Attribute, CardId, MilestoneChoice, MilestoneRule, Ruleset } from './types.ts';
 
@@ -13,7 +14,7 @@ export function milestoneStatus(rs: Ruleset, p: Holder, a: Attribute): Milestone
   const m = p.milestones[a];
   if (!m) return 'none';
   if (m === 'points') return 'points';
-  return countAttribute(rs, p.planted, a) >= rs.config.milestone_threshold ? 'active' : 'paused';
+  return countAttribute(rs, p.planted, a) >= rs.config.milestone_ability_threshold ? 'active' : 'paused';
 }
 
 /** 若该玩家有某类生效中的能力，返回其属性和参数。 */
@@ -27,4 +28,19 @@ export function activePerk<T extends MilestoneRule['type']>(
     }
   }
   return null;
+}
+
+/** 某种属性的里程碑还剩几个名额。 */
+export function slotsLeft(rs: Ruleset, players: readonly Holder[], a: Attribute): number {
+  return (rs.config.milestone_slots[players.length] ?? 0) - players.filter((p) => p.milestones[a]).length;
+}
+
+/** 只看数量和自己的记录，不看名额：该玩家在各属性上够格的选择。 */
+export function qualified(rs: Ruleset, p: Holder): { attribute: Attribute; choice: MilestoneChoice }[] {
+  const c = rs.config;
+  return ATTRIBUTES.filter((a) => !p.milestones[a]).flatMap((attribute) => {
+    const n = countAttribute(rs, p.planted, attribute);
+    return ([['ability', c.milestone_ability_threshold], ['points', c.milestone_points_threshold]] as const)
+      .filter(([, need]) => n >= need).map(([choice]) => ({ attribute, choice }));
+  });
 }

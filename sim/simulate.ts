@@ -1,8 +1,8 @@
 import {
-  applyAction, ATTRIBUTES, currentActor, gameResult, legalActions, newGame, nextInt, seedToState, viewFor,
-  type Attribute, type GameEvent, type MilestoneChoice, type Ruleset, type RulesetOverrides, type SkillId,
+  applyAction, ATTRIBUTES, gameResult, legalActions, newGame, nextFloat, nextInt, seedToState, shuffled, SYSTEM, viewFor, waitingFor,
+  type Attribute, type GameEvent, type GameState, type MilestoneChoice, type ParkId, type Ruleset, type RulesetOverrides, type SkillId,
 } from '../src/engine/index.ts';
-import { chooseAction, type Style } from '../src/ai/index.ts';
+import { chooseAction, takeTurns, type Style } from '../src/ai/index.ts';
 
 export interface SimOptions {
   ruleset: Ruleset;
@@ -10,8 +10,13 @@ export interface SimOptions {
   games: number;
   seed: string;
   style: Style;
-  /** 里程碑随机选择（各一半），用来测量两种选择的真实差别。 */
-  randomMilestones?: boolean;
+  /**
+   * 测量能力的价值：里程碑阶段随机占一个并拿能力，其中一半的能力不起作用、也不给分。
+   * 两组占名额的情况相同，得分之差就是能力本身的价值。
+   */
+  measureAbilities?: boolean;
+  /** 让这座公园每局都在场，座位轮换（用于专属技能的开关对比）。 */
+  park?: ParkId;
 }
 
 export interface ChoiceStats { n: number; wins: number; score: number }
@@ -33,12 +38,14 @@ export interface SimReport {
   shared: number;
   seatWins: number[];
   skills: Record<SkillId, number>;
-  tradesProposed: number;
+  calls: number;
   tradesDone: number;
+  /** 够格却因名额用完而始终没占到（每人每种属性至多计一次）。 */
+  missed: number;
   blocked: { trapianto: number; event: number };
   planted: number;
   hand: number;
-  /** 属性 → 选择 → 各轮（下标为轮次，0 为开局）。 */
+  /** 属性 → 选择 → 各轮（下标为轮次）。measureAbilities 时，points 一栏是不起作用的对照组。 */
   milestones: Record<Attribute, Record<MilestoneChoice, ChoiceStats[]>>;
   perks: Record<Attribute, number>;
 }
@@ -55,20 +62,34 @@ export function baselineOverrides(rs: Ruleset): RulesetOverrides {
   };
 }
 
-export function playGame(o: Omit<SimOptions, 'games'>, onEvents?: (e: GameEvent[]) => void) {
-  const start = newGame({ playerCount: o.players, seed: o.seed, ruleset: o.ruleset });
-  let s = start.state;
+export function playGame(o: Omit<SimOptions, 'games'>, onEvents?: (e: GameEvent[]) => void, parks?: ParkId[]): GameState {
+  let s = newGame({ playerCount: o.players, seed: o.seed, ruleset: o.ruleset, ...(parks && { parks }) }).state;
   const rng = { rng: seedToState(`ai:${o.seed}`) };
-  for (let actor = currentActor(s); actor !== null; actor = currentActor(s)) {
-    const legal = legalActions(s);
-    const action = o.randomMilestones && legal[0]!.type === 'milestone'
-      ? legal[nextInt(rng, legal.length)]!
-      : chooseAction(viewFor(s, actor), legal, o.style, rng);
-    const r = applyAction(s, action);
+  for (let step = 0; ; step++) {
+    const waiting = waitingFor(s);
+    if (waiting.length === 0) return s;
+    const actor = takeTurns(waiting, step);
+    const legal = legalActions(s, actor);
+    const measured = o.measureAbilities ? legal.filter((a) => a.type === 'milestone' && a.choice === 'ability') : [];
+    if (measured.length > 0) {
+      const a = measured[nextInt(rng, measured.length)]!;
+      const r = applyAction(s, actor, a);
+      s = r.state;
+      const dud = nextFloat(rng) < 0.5;
+      if (dud && a.type === 'milestone') s.players[actor]!.milestones[a.attribute] = 'points'; // 只占名额，不加分
+      onEvents?.(r.events.map((e) => (e.type === 'milestone' && dud ? { ...e, choice: 'points' } : e)));
+      continue;
+    }
+    const r = applyAction(s, actor, actor === SYSTEM ? { type: 'advance' } : chooseAction(viewFor(s, actor), legal, o.style, rng));
     s = r.state;
     onEvents?.(r.events);
   }
-  return s;
+}
+
+/** 指定公园坐在 seat，其余随机。 */
+function seatPark(rs: Ruleset, park: ParkId, seat: number, players: number, seed: string): ParkId[] {
+  const rest = shuffled({ rng: seedToState(`parks:${seed}`) }, Object.keys(rs.parks).filter((p) => p !== park)).slice(0, players - 1);
+  return rest.toSpliced(seat, 0, park);
 }
 
 function byAttribute<T>(f: () => T): Record<Attribute, T> {
@@ -81,7 +102,7 @@ export function simulate(o: SimOptions): SimReport {
     games: o.games, players: o.players, shared: 0, seatWins: Array(o.players).fill(0),
     parks: Object.fromEntries(Object.keys(o.ruleset.parks).map((p) => [p, { games: 0, wins: 0, score: 0, goalsAny: 0, goalsMax: 0, abilityUsed: 0 }])),
     skills: { protezione: 0, propagazione: 0, trapianto: 0, rigenerazione: 0, scambio: 0 },
-    tradesProposed: 0, tradesDone: 0, blocked: { trapianto: 0, event: 0 }, planted: 0, hand: 0,
+    calls: 0, tradesDone: 0, missed: 0, blocked: { trapianto: 0, event: 0 }, planted: 0, hand: 0,
     milestones: byAttribute(() => ({ points: rounds(), ability: rounds() })),
     perks: byAttribute(() => 0),
   };
@@ -89,17 +110,21 @@ export function simulate(o: SimOptions): SimReport {
   for (let g = 0; g < o.games; g++) {
     let round = 0;
     const picked: { player: number; stats: ChoiceStats }[] = [];
-    const s = playGame({ ...o, seed: `${o.seed}:${g}` }, (events) => {
+    const missed = new Map<string, { player: number; attribute: Attribute }>();
+    const seed = `${o.seed}:${g}`;
+    const s = playGame({ ...o, seed }, (events) => {
       for (const e of events) {
         if (e.type === 'skill_used') r.skills[e.skill]++;
         else if (e.type === 'event_revealed') round = e.round;
         else if (e.type === 'milestone') picked.push({ player: e.player, stats: r.milestones[e.attribute][e.choice][round]! });
+        else if (e.type === 'milestone_missed') missed.set(`${e.player}:${e.attribute}`, e);
         else if (e.type === 'perk') r.perks[e.attribute]++;
-        else if (e.type === 'trade_proposed') r.tradesProposed++;
+        else if (e.type === 'called') r.calls++;
         else if (e.type === 'trade_done') r.tradesDone++;
         else if (e.type === 'blocked') r.blocked[e.what]++;
       }
-    });
+    }, o.park ? seatPark(o.ruleset, o.park, g % o.players, o.players, seed) : undefined);
+    for (const m of missed.values()) if (!s.players[m.player]!.milestones[m.attribute]) r.missed++;
     const { scores, winners } = gameResult(s);
     if (winners.length > 1) r.shared++;
     for (const { player, stats } of picked) {

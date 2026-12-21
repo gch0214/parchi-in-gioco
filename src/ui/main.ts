@@ -1,23 +1,35 @@
 import './style.css';
-import { ATTRIBUTES, createRuleset, type Action, type Attribute, type CardId } from '../engine/index.ts';
+import { createRuleset, sameAction, type Action, type CardId, type PlayerView } from '../engine/index.ts';
 import { SCENE } from './icons.ts';
-import { chip, renderGame, renderMilestone, renderResult, type Button, type Screen } from './render.ts';
-import { complete, startsWith, toggle, tokensOf, type Selection } from './select.ts';
-import { Session, type GameSetup, type Saved } from './session.ts';
-import { ATTR, effectText, perkText, playerName, skillText } from './text.ts';
+import { card, renderGame, tutorBar, type Button, type TutorTip } from './render.ts';
+import { chip, rulebook } from './rulebook.ts';
+import { complete, toggle, tokensOf, type Selection } from './select.ts';
+import { ME, Session, type GameSetup, type Saved, type Table } from './session.ts';
+import {
+  ABOUT, boardSheet, cardSheet, groupOf, helpSheet, lessonSheet, listSheet, logSheet, milestoneSheet, pickSheet, resultSheet, roundSheet, seatSheet, sheetHtml,
+  type SheetView,
+} from './sheets.ts';
+import { ATTR, perkText, playerName, skillText, USE } from './text.ts';
+import { Tutorial } from './tutorial.ts';
 
 const app = document.getElementById('app')!;
 const toasts = document.getElementById('toasts')!;
+const printArea = document.getElementById('print')!;
 const dlg = document.getElementById('dlg') as HTMLDialogElement;
-const SPEEDS = [['慢', 1500], ['正常', 750], ['快', 120]] as const;
-const KEY = 'parchi:v3';
+const SPEEDS = [['慢速', 1700], ['正常', 1000], ['快速', 130]] as const;
+const FAST = 2;
+const KEY = 'parchi:v4.6';
 
-let session: Session | null = null;
-let selection: Selection | null = null;
-let focus: CardId | null = null;
+interface Sheet { view: () => SheetView; sel?: Selection }
+
+let table: Table | null = null;
+let sheet: Sheet | null = null;
 let timer = 0;
+/** 已自动弹出过的决定，避免关掉后反复弹出。 */
+let asked = -1;
+let roundShown = 0;
 let resultShown = false;
-let quiet = false;
+let tutorShown = -1;
 let speed = Number(load('speed') ?? 1);
 if (!SPEEDS[speed]) speed = 1;
 let setup: GameSetup = { playerCount: 4, seed: '', park: '', style: 'full', ...(load('setup') as Partial<GameSetup> | null) };
@@ -32,286 +44,521 @@ function save(k: string, v: unknown): void {
   } catch { /* 无法保存时照常游戏 */ }
 }
 
-// ---------- 开始页 ----------
+const tutorial = (): Tutorial | null => (table instanceof Tutorial ? table : null);
+/** 真人现在能做的动作；教程中只留规定的那一个。 */
+function options(): Action[] {
+  const t = tutorial();
+  return t ? t.legal.filter((a) => t.allows(a)) : table?.legal ?? [];
+}
+
+// ---------- 首页 ----------
 
 function renderStart(): void {
   const rs = createRuleset();
-  const saved = load('game') as Saved | null;
+  const [min = 3, max = 6] = rs.config.players;
   const radio = (name: keyof GameSetup, value: string, label: string): string =>
-    `<label class="opt"><input type="radio" name="${name}" value="${value}" ${String(setup[name]) === value ? 'checked' : ''}><span>${label}</span></label>`;
+    `<label class="radio"><input type="radio" name="${name}" value="${value}" ${String(setup[name]) === value ? 'checked' : ''}><span>${label}</span></label>`;
+  const fresh = !load('seen');
   app.innerHTML = `<div class="start">${SCENE}<div class="inner">
-    <h1>米兰公园大作战</h1><p class="sub">Parchi in gioco! 经营一座米兰公园，五轮后公共价值最高者获胜。</p>
-    ${saved ? '<button class="btn primary" data-act="resume">继续上一局</button>' : ''}
+    <h1>公园大作战</h1><p class="sub">Parchi in gioco! 经营一座米兰公园，五轮后公共价值最高者获胜。</p><p class="author">作者 Zimu</p>
+    ${load('game') ? '<button class="btn primary wide" data-act="resume">继续上一局</button>' : ''}
+    <section class="lead${fresh ? ' fresh' : ''}"><div><h2>${fresh ? '第一次玩？先走一遍教程' : '新手教程'}</h2><p>边玩边学，约5分钟。随时可以退出。</p></div><button class="btn${fresh ? ' primary' : ''}" data-act="tutorial">${load('tut') ? '继续教程' : '新手教程'}</button></section>
     <form id="setup">
-      <fieldset><legend>电脑对手</legend>${[3, 4, 5, 6].map((n) => radio('playerCount', String(n), `${n - 1}名`)).join('')}</fieldset>
-      <fieldset><legend>电脑水平</legend>${radio('style', 'greedy', '入门：只种植和换牌')}${radio('style', 'full', '标准：会交易和用技能')}</fieldset>
-      <fieldset class="parks"><legend>你的公园</legend>${radio('park', '', '<b>随机</b>')}${Object.values(rs.parks).map((p) =>
+      <fieldset><legend>总人数（含你）</legend>${Array.from({ length: max - min + 1 }, (_, i) => radio('playerCount', String(min + i), `${min + i}人`)).join('')}</fieldset>
+      <fieldset><legend>电脑难度</legend>${radio('style', 'easy', '轻松')}${radio('style', 'full', '普通')}</fieldset>
+      <fieldset class="parks"><legend>你的公园</legend>${radio('park', '', '<b>随机分配</b>')}${Object.values(rs.parks).map((p) =>
         radio('park', p.id, `<b>${p.name}</b> ${p.role}<span class="chips">${p.goals.map((g) => chip(g)).join('')}</span><small>${p.ability}</small>`)).join('')}</fieldset>
-      <label class="seed" for="seed">种子（留空则随机；同一种子牌序相同）<input id="seed" name="seed" value="" autocomplete="off" maxlength="40"></label>
-      <div class="btns"><button class="btn primary" type="submit">开始</button><button class="btn" type="button" data-act="help">规则</button><button class="btn" type="button" data-act="about">关于</button></div>
+      <details><summary>指定种子</summary><label class="seed" for="seed">同一种子、同样设置，牌序相同；留空则随机<input id="seed" name="seed" value="" autocomplete="off" maxlength="40"></label></details>
+      <div class="btns"><button class="btn primary" type="submit">开始游戏</button><button class="btn" type="button" data-act="rules">规则书</button><button class="btn" type="button" data-act="about">关于</button></div>
     </form></div></div>`;
 }
 
 function readSetup(form: HTMLFormElement): void {
   const f = new FormData(form);
   setup = {
-    playerCount: Number(f.get('playerCount')),
-    style: f.get('style') === 'greedy' ? 'greedy' : 'full',
-    park: String(f.get('park') ?? ''),
-    seed: String(f.get('seed') ?? '').trim(),
+    playerCount: Number(f.get('playerCount')), style: f.get('style') === 'easy' ? 'easy' : 'full',
+    park: String(f.get('park') ?? ''), seed: String(f.get('seed') ?? '').trim(),
   };
 }
 
-function begin(s: Session): void {
-  session = s;
-  selection = null;
-  focus = null;
+function begin(t: Table): void {
+  table = t;
+  asked = tutorShown = -1;
   resultShown = false;
-  scrollTo(0, 0);
-  advance();
+  roundShown = t.view.round - 1;
+  save('seen', true);
+  save('active', t instanceof Tutorial ? 'tut' : 'game');
+  closeSheet();
+  update();
+}
+
+const newSession = (seed = ''): Session => new Session({ ...setup, seed: seed || Math.random().toString(36).slice(2, 10) });
+
+function resume(): boolean {
+  const s = load('game') as Saved | null;
+  try {
+    if (s) {
+      begin(new Session(s.setup, s.log));
+      return true;
+    }
+  } catch { /* 规则数据已更新，旧档不能重放 */ }
+  save('game', null);
+  return false;
+}
+
+function toStart(): void {
+  clearTimeout(timer);
+  table = null;
+  save('active', null);
+  closeSheet();
+  renderStart();
 }
 
 // ---------- 流程 ----------
 
-/** 每次状态变化后调用：重画，并在需要时安排下一步。 */
-function advance(): void {
-  clearTimeout(timer);
-  if (!session) return;
-  save('game', session.over ? null : session.saved);
-  const legal = session.legal;
-  selection = legal.length ? autoSelection(legal) : null;
+/** 每次状态变化后调用：存档、重画，并安排下一步。 */
+function update(): void {
+  if (!table) return;
+  const t = tutorial();
+  if (t) save('tut', t.finished ? null : t.index);
+  else save('game', table.over ? null : (table as Session).saved);
   render();
   notify();
-  if (legal[0]?.type === 'milestone') return open(renderMilestone(session.view, legal));
-  if (session.over) {
+  schedule();
+}
+
+/** 只有“不抵消”或“不响应”可选，自动跳过。 */
+function forced(legal: Action[]): boolean {
+  return legal.length === 1 && (legal[0]!.type === 'respond' || legal[0]!.type === 'call_answer');
+}
+
+let pressing = false;
+
+function schedule(): void {
+  clearTimeout(timer);
+  if (!table || sheet) return; // 弹层打开时，电脑等着
+  const t = tutorial();
+  if (t) return scheduleTutorial(t);
+  const s = table as Session;
+  const v = s.view;
+  if (s.over) {
     if (!resultShown) {
       resultShown = true;
-      timer = window.setTimeout(() => session?.result && open(renderResult(session.view, session.result)), 600);
+      timer = window.setTimeout(showResult, 500);
     }
-  } else if (legal.length === 1 && legal[0]!.type === 'respond') {
-    timer = window.setTimeout(() => act(legal[0]!), SPEEDS[speed]![1]); // 没有可用的响应，自动跳过
-  } else if (!legal.length) {
+    return;
+  }
+  const mine = v.pending && v.waiting.includes(ME) && v.pending.type !== 'opening';
+  if (mine) {
+    const legal = s.legal;
+    // 没有可用的响应，自动跳过
+    if (forced(legal)) timer = window.setTimeout(() => act(legal[0]!), SPEEDS[speed]![1]);
+    else if (asked !== s.log.length) {
+      asked = s.log.length;
+      timer = window.setTimeout(decide, 250);
+    }
+    return;
+  }
+  if (v.next === 'round' && speed !== FAST && roundShown < v.round) {
     timer = window.setTimeout(() => {
-      const before = session!.messages.length;
-      session!.stepAi();
-      quiet = session!.messages.length === before; // 没有可看的变化（如跳过交易），不必停顿
-      advance();
-    }, quiet ? 60 : SPEEDS[speed]![1]);
+      roundShown = v.round;
+      const all = s.messages.filter((m) => m.round === v.round).map((m) => m.text);
+      openSheet({ view: () => roundSheet(v, all.slice(all.lastIndexOf('同时亮牌') + 1)) });
+    }, 600);
+    return;
+  }
+  // 扣牌时电脑同时进行，走得快些；亮牌之后留出看清的时间
+  const pace = (v.phase === 'commit' && !v.next) || v.pending?.type === 'call' ? 0.3 : v.next === 'reveal' ? 0.8 : 1;
+  const go = (): void => {
+    // 手指正按着时先不重画，否则这次点击会落空
+    if (pressing) timer = window.setTimeout(go, 60);
+    else if (s.step() !== 'idle') update();
+  };
+  timer = window.setTimeout(go, SPEEDS[speed]![1] * pace);
+}
+
+function scheduleTutorial(t: Tutorial): void {
+  if (t.finished) return openSheet({ view: () => lessonSheet(t.view, true) });
+  const b = t.beat!;
+  if (b.kind === 'auto') {
+    timer = window.setTimeout(() => {
+      t.next();
+      update();
+    }, b.action.type === 'open' || b.action.type === 'trade_done' || b.action.type === 'ready' ? 150 : 750);
+  } else if (b.kind === 'say' && t.over) openSheet({ view: () => lessonSheet(t.view, false) });
+  else if (b.kind === 'do' && t.view.pending && t.view.pending.type !== 'opening' && asked !== t.index) {
+    asked = t.index;
+    timer = window.setTimeout(decide, 350);
   }
 }
 
-/** 能力生效的短暂提示。 */
+function tip(): TutorTip | null {
+  const b = tutorial()?.beat;
+  return b && b.kind !== 'auto' ? { step: b.step, title: b.title, text: b.text, next: b.kind === 'say' } : null;
+}
+
+/** 能力生效、分数变化等的短暂提示。 */
 function notify(): void {
-  for (const text of session!.notices.splice(0)) {
+  for (const text of table!.notices.splice(0)) {
     const el = document.createElement('div');
     el.className = 'toast';
     el.textContent = text;
     toasts.append(el);
-    setTimeout(() => el.remove(), 3200);
+    setTimeout(() => el.remove(), 3000);
   }
+  while (toasts.children.length > 2) toasts.firstElementChild!.remove();
 }
 
-function act(a: Action): void {
-  if (!session) return;
-  if (dlg.open) dlg.close();
-  selection = null;
-  focus = null;
-  session.apply(a);
-  advance();
+function act(...actions: Action[]): void {
+  if (!table) return;
+  const t = tutorial();
+  if (t && !(actions.length === 1 && t.allows(actions[0]!))) return;
+  closeSheet();
+  if (t) t.next();
+  else for (const a of actions) table.apply(a);
+  update();
 }
 
-/** 必须立即作出的选择，直接进入选牌状态。 */
-function autoSelection(legal: Action[]): Selection | null {
-  const v = session!.view;
-  if (v.milestones.length) return null;
-  const make = (prompt: string, options: Action[], confirm = true): Selection => ({ prompt, options, fixed: [], picks: [], confirm });
-  switch (v.pending?.type) {
-    case 'must_plant': return make('资源调配：选一张手牌种下', legal, false);
-    case 'trade_answer': return make(`${playerName(v, v.pending.from)}出示${v.ruleset.cards[v.pending.give]!.zh}（${v.ruleset.cards[v.pending.give]!.attributes.map((a) => ATTR[a].zh).join('、')}），想和你换一张。选一张手牌回换，或拒绝`, legal.filter((a) => a.type === 'trade_answer' && a.give !== null));
-    case 'opening': return make(`开局种植：选${v.ruleset.config.starting_planted}张手牌种下，所有人同时亮出`, legal);
-    case 'draw_discard': return make(`${perkText(v.ruleset, 'bosco').zh}：多抽了${v.pending.cards}张，现在选${v.pending.cards}张手牌弃掉`, legal);
+function showResult(): void {
+  if (table?.result) openSheet({ view: () => resultSheet(table!.view, table!.result!) });
+}
+
+// ---------- 真人的决定 ----------
+
+function pick(title: string, prompt: string, list: Action[], confirm: string, extra: Button[] = [], picks: string[] = [], intro = '', dim = false): void {
+  const s: Sheet = { sel: { options: list, picks }, view: () => pickSheet(table!.view, title, prompt, s.sel!, { confirm, extra, intro, dim }) };
+  openSheet(s);
+}
+
+const button = (a: Action, label: string, primary = false): Button => ({ label, act: `do|${table!.legal.findIndex((x) => sameAction(x, a))}`, primary, disabled: !options().some((x) => sameAction(x, a)) });
+
+/** 打开当前必须作出的决定。 */
+function decide(): void {
+  if (!table) return;
+  const v = table.view;
+  const p = v.pending;
+  const { legal } = table;
+  const can = options();
+  if (!p || legal.length === 0) return;
+  const zh = (c: CardId): string => v.ruleset.cards[c]!.zh;
+  const kinds = (c: CardId): string => v.ruleset.cards[c]!.attributes.map((a) => ATTR[a].zh).join('、');
+  const find = (f: (a: Action) => boolean): Action[] => legal.filter(f);
+  const simple = (title: string, body: string, buttons: Button[]): void => openSheet({ view: () => ({ title, body, buttons }) });
+  switch (p.type) {
+    case 'call': {
+      const pass = find((a) => a.type === 'call_answer' && a.give === null).map((a) => button(a, '不响应'));
+      return pick(`${playerName(v, p.from)}喊价`, `用这张牌，换一张带${chip(p.want)}的植物。你的响应只有对方看得到，对方可能收到几份响应，只选一张。`,
+        can.filter((a) => a.type === 'call_answer' && a.give !== null), '响应', pass, [], `<div class="onsale">${card(v, p.give, `card|other|${p.give}`)}</div>`, true);
+    }
+    case 'call_choice':
+      return pick('选择响应', `你用<b>${zh(p.give)}</b>（${kinds(p.give)}）换其中一张。`, can.filter((a) => a.type === 'call_choose' && a.player !== null), '成交',
+        find((a) => a.type === 'call_choose' && a.player === null).map((a) => button(a, '全部拒绝')));
+    case 'after_trade':
+      return simple('交易完成', `<p>要发动专属技能吗？${v.ruleset.parks[v.players[ME]!.park]!.ability}。整局一次。</p>`,
+        legal.map((a) => button(a, a.type === 'ability' ? '发动' : '留到以后', a.type === 'ability')));
+    case 'draw_discard':
+      return pick('弃一张手牌', `多抽了${p.queue[0]!.cards}张，现在选${p.queue[0]!.cards}张手牌弃掉。`, can, '弃掉');
+    case 'skill': {
+      const sk = skillText(v.ruleset, p.skill);
+      const skip = find((a) => a.type === 'skip_skill').map((a) => button(a, '放弃技能'));
+      return pick(`${zh(p.card)}：${sk.zh}`, sk.text, can.filter((a) => a.type === 'skill'), p.skill === 'scambio' ? '确认，接着种植' : '发动', skip);
+    }
+    case 'must_plant': return pick('资源调配', '现在选一张手牌种下。', can, '种下');
+    case 'milestone': {
+      const pass = find((a) => a.type === 'milestone_pass').map((a) => button(a, '这轮先不占'))[0] ?? null;
+      const s: Sheet = { sel: { options: can.filter((a) => a.type === 'milestone'), picks: [] }, view: () => milestoneSheet(table!.view, s.sel!, pass) };
+      return openSheet(s);
+    }
+    case 'trapianto':
+      return simple('有人要移栽你的植物', `<p>${playerName(v, p.from)}要用<b>${zh(p.own)}</b>（${kinds(p.own)}）换走你的<b>${zh(p.theirs)}</b>（${kinds(p.theirs)}）。</p>`, respondButtons(legal));
     case 'storm': {
       const e = v.ruleset.events[v.currentEvent]!.effect;
-      if (e.type !== 'storm') return null;
-      const can = (t: Action['type']): boolean => legal.some((a) => a.type === t);
-      const ways = [can('discard') ? `选${e.discard}张手牌弃掉` : '', can('lose_planted') ? `选自己公园里的${e.or_lose_planted}张植物失去` : ''].filter(Boolean);
-      return make(`暴风雨：${ways.join('，或')}`, legal.filter((a) => a.type === 'discard' || a.type === 'lose_planted'));
+      if (e.type !== 'storm') return;
+      const list = can.filter((a) => a.type === 'discard' || a.type === 'lose_planted');
+      const ways = [list.some((a) => a.type === 'discard') ? `选${e.discard}张手牌弃掉` : '', list.some((a) => a.type === 'lose_planted') ? `选公园里的${e.or_lose_planted}张植物失去` : ''].filter(Boolean);
+      return pick('夏季暴风雨', `${ways.join('，或')}。`, list, '确认', respondButtons(legal));
     }
-    default: return null;
+    case 'event_bonus':
+      return simple('获得事件积分', `<p>要发动专属技能吗？${v.ruleset.parks[v.players[ME]!.park]!.ability}。整局一次。</p>`,
+        legal.map((a) => button(a, a.type === 'event_bonus' && a.use ? '发动' : '留到以后', a.type === 'event_bonus' && a.use)));
+    case 'order_events':
+      return simple('决定事件顺序', `<p>接下来两张事件，先公布哪一张？只有你知道。</p>`,
+        legal.map((a) => button(a, a.type === 'order_events' ? `先${a.order.map((x) => v.ruleset.events[x]!.zh).join('，后')}` : '', true)));
   }
 }
 
-function abilitySelection(options: Action[]): Selection {
-  const multi = options.some((a) => a.type === 'ability' && a.ability === 'exchange');
-  return {
-    prompt: multi ? '选手牌和等量的苗圃植物，然后确认' : '选一张要拿的植物', options, fixed: [], picks: [], confirm: multi,
-  };
+function respondButtons(legal: Action[]): Button[] {
+  const v = table!.view;
+  return legal.flatMap((a) => (a.type !== 'respond' ? []
+    : [button(a, a.with === 'pass' ? '不抵消' : a.with === 'ability' ? '用专属技能抵消' : `打出${v.ruleset.cards[a.card]!.zh}抵消`, a.with !== 'pass')])).sort((a, b) => Number(!!b.primary) - Number(!!a.primary));
 }
 
-const PICK_PROMPT: Record<string, [string, boolean]> = {
-  exchange: ['选苗圃中要换来的植物', false],
-  trade_propose: ['选要交易的公园', false],
-  propagazione: ['选苗圃中要种下的植物', false],
-  rigenerazione: ['选弃牌堆中要种下的植物', false],
-  trapianto: ['选自己的一张植物，再选对方的一张，然后确认', true],
-  scambio: ['选手牌和等量的苗圃植物，然后确认；之后再种一张', true],
-};
-const kindOf = (a: Action): string => (a.type === 'skill' ? a.skill : a.type);
+/** 本轮还能再扣几张。 */
+function freeSlots(v: PlayerView): number {
+  const me = v.players[ME]!;
+  return 1 + me.extraPlants - me.placed.length;
+}
 
-function screen(): Screen {
-  const s = session!;
-  const v = s.view;
-  const { legal } = s;
+function dock(): { prompt: string; buttons: Button[]; active: boolean } {
+  const v = table!.view;
+  const { legal } = table!;
+  const can = options();
+  const me = v.players[ME]!;
+  const enabled = (f: (a: Action) => boolean): boolean => can.some(f);
+  if (table!.over) return { prompt: '对局结束', active: true, buttons: tutorial() ? [] : [{ label: '查看得分', act: 'result', primary: true }, { label: '再来一局', act: 'again' }] };
+  if (v.pending?.type === 'opening' && v.waiting.includes(ME)) return { prompt: '开局种植：点一张手牌种下', active: true, buttons: [] };
+  if (v.pending && v.waiting.includes(ME)) {
+    if (forced(legal)) return { prompt: v.pending.type === 'call' ? `你没有带${ATTR[v.pending.want].zh}的牌，跳过` : '你没有可用的庇护', active: false, buttons: [] };
+    return { prompt: '轮到你决定', active: true, buttons: [{ label: '作出选择', act: 'decide', primary: true, disabled: can.length === 0 }] };
+  }
+  const others = v.waiting.filter((i) => i !== ME && i >= 0);
+  const thinking = others.length ? `${playerName(v, others[0]!)}${others.length > 1 ? `等${others.length}人` : ''}正在考虑` : { reveal: '准备亮牌', event: '准备结算事件', round: '本轮结束' }[v.next ?? 'round'];
+  const ability: Button[] = legal.some((a) => a.type === 'ability') ? [{ label: '专属技能', act: 'ability', disabled: !enabled((a) => a.type === 'ability') }] : [];
+  if (v.phase === 'trade' && v.waiting.includes(ME)) {
+    const call = legal.some((a) => a.type === 'call');
+    const swap = legal.some((a) => a.type === 'exchange');
+    return {
+      prompt: `轮到你交易：${call && swap ? '可喊价一次，也可与苗圃交换' : call ? '可喊价一次' : swap ? '还可与苗圃交换' : '已经换完了'}`, active: true,
+      buttons: [...(call ? [{ label: '喊价', act: 'call', primary: true, disabled: !enabled((a) => a.type === 'call') }] : []),
+        { label: '结束交易', act: 'ask-done', primary: !call, disabled: !enabled((a) => a.type === 'trade_done') }, ...ability],
+    };
+  }
+  if (v.phase === 'commit') {
+    if (me.ready) return { prompt: v.next ? '所有人都扣好了，准备亮牌' : me.placed.length ? `已扣好，等其他人。${thinking}` : `你没有手牌，跳过。${thinking}`, active: false, buttons: legal.map((a) => button(a, '撤回')) };
+    const free = freeSlots(v);
+    return {
+      active: true,
+      prompt: me.placed.length === 0 ? '扣牌：点一张手牌，横放种植，竖放用技能' : free > 0 ? `还可以再扣${free}张，或直接确认` : '确认后，所有人扣好之前仍可撤回',
+      buttons: [...(me.placed.length ? [{ label: '确认扣牌', act: 'ready', primary: true, disabled: !enabled((a) => a.type === 'ready') }] : []),
+        ...legal.flatMap((a) => (a.type === 'unplace' ? [button(a, `收回${v.ruleset.cards[a.card]!.zh}`)] : [])), ...ability],
+    };
+  }
+  return { prompt: thinking, active: false, buttons: [] };
+}
+
+/** 点手牌或苗圃：放大查看，并列出能做的事。 */
+function openCard(zone: string, id: CardId): void {
+  const v = table!.view;
+  const { legal } = table!;
+  const p = v.ruleset.cards[id]!;
+  const uses = (a: Action): boolean => tokensOf(a).includes(id);
+  const allow = (f: (a: Action) => boolean): boolean => !options().some(f);
   const buttons: Button[] = [];
-  let prompt = '';
-  const index = (a: Action): string => `do:${legal.indexOf(a)}`;
-
-  if (s.over) {
-    prompt = '对局结束';
-    buttons.push({ label: '查看结果', act: 'result', primary: true }, { label: '再来一局', act: 'again' });
-  } else if (!legal.length) {
-    prompt = v.actor === null ? '' : `${playerName(v, v.actor)}正在考虑`;
-  } else if (v.milestones.length) {
-    prompt = '里程碑：拿分还是拿能力？';
-    buttons.push({ label: '作出选择', act: 'milestone', primary: true });
-  } else if (selection) {
-    prompt = selection.prompt;
-  } else if (v.pending) {
-    const p = v.pending;
-    if (p.type === 'trapianto') prompt = `${playerName(v, p.from)}要用${v.ruleset.cards[p.own]!.zh}换走你的${v.ruleset.cards[p.theirs]!.zh}`;
-    else if (p.type === 'event_bonus') prompt = '你获得了事件积分，是否发动专属技能额外得分？';
-    else if (p.type === 'order_events') prompt = '决定接下来两张事件的顺序';
-    else if (p.type === 'trade_confirm') prompt = `${playerName(v, p.to)}愿意用${v.ruleset.cards[p.get]!.zh}换你的${v.ruleset.cards[p.give]!.zh}`;
-    else prompt = '负面事件即将结算';
-  } else if (v.phase === 'trade') {
-    prompt = focus ? '要把这张牌拿去交易吗？' : '交易时间：选一张手牌向别人提议交换，或跳过';
-  } else {
-    const t = v.turn!;
-    prompt = focus ? '这张牌怎么用？'
-      : t.actionLeft || t.extraPlants ? `轮到你：选一张手牌，种下或发动技能${t.exchangeOpen ? '。种植前可先与苗圃换一张' : ''}` : '可以发动专属技能，或结束回合';
+  let note = '';
+  if (zone === 'hand' && v.pending?.type === 'opening') {
+    buttons.push(...legal.filter((a) => a.type === 'open' && a.cards.length === 1 && uses(a)).map((a) => button(a, '种下', true)));
+  } else if (v.pending && v.waiting.includes(ME)) {
+    buttons.push({ label: '回到选择', act: 'decide', primary: true });
+  } else if (v.phase === 'trade' && (zone === 'hand' || zone === 'nursery')) {
+    if (legal.some((a) => a.type === 'exchange' && uses(a))) buttons.push({ label: zone === 'hand' ? '与苗圃交换' : '用手牌换这张', act: `exchange|${id}`, primary: true, disabled: allow((a) => a.type === 'exchange') });
+    if (zone === 'hand' && legal.some((a) => a.type === 'call')) buttons.push({ label: '用它喊价', act: `call|${id}`, primary: true, disabled: allow((a) => a.type === 'call') });
+    if (!v.waiting.includes(ME)) note = v.players[ME]!.doneTrading ? '你的交易回合已结束；别人喊价时仍可响应。' : '轮到你时，可以用手牌喊价或与苗圃交换。';
+    else
+    if (v.ruleset.events[v.currentEvent]!.effect.block_nursery_trade) note = '市政施工：本轮不能与苗圃交换。';
+    else if (v.players[ME]!.exchanged) note = '本轮已经和苗圃换过了。';
+  } else if (v.phase === 'commit' && zone === 'hand' && !v.players[ME]!.ready) {
+    const me = v.players[ME]!;
+    const full = freeSlots(v) < 1;
+    const skill = skillText(v.ruleset, p.skill).zh;
+    const skillTaken = me.placed.some((x) => x.use === 'skill');
+    const canSkill = p.skill !== 'protezione' && (!skillTaken || full);
+    const t = tutorial();
+    const locked = (use: 'plant' | 'skill'): boolean => !!t && !t.allows({ type: 'place', card: id, use });
+    buttons.push({ label: USE.plant, act: `place|plant|${id}`, primary: true, disabled: locked('plant') }, { label: USE.skill, act: `place|skill|${id}`, primary: canSkill, disabled: !canSkill || locked('skill') });
+    note = p.skill === 'protezione' ? '庇护不能竖放。留在手里，被影响时才能打出。' : !canSkill ? '已经竖放了一张，多扣的须横放。' : `竖放后，亮牌时发动${skill}，这张牌弃掉。`;
+    if (full) note += ` 会替换已扣下的${v.ruleset.cards[me.placed.at(-1)!.card!]!.zh}。`;
   }
-
-  for (const a of legal) {
-    if (v.milestones.length) break;
-    if (selection && !(selection.fixed.length === 0 && v.pending)) break;
-    if (a.type === 'respond') {
-      buttons.push({
-        act: index(a), primary: a.with !== 'pass',
-        label: a.with === 'pass' ? '不抵消' : a.with === 'ability' ? '用专属技能抵消' : `弃${v.ruleset.cards[a.card]!.zh}，用庇护抵消`,
-      });
-    } else if (a.type === 'trade_answer' && a.give === null) buttons.push({ act: index(a), label: '拒绝' });
-    else if (a.type === 'trade_confirm') buttons.push({ act: index(a), label: a.accept ? '成交' : '不换了', primary: a.accept });
-    else if (a.type === 'event_bonus') buttons.push({ act: index(a), label: a.use ? '发动' : '留到以后', primary: a.use });
-    else if (a.type === 'order_events') buttons.push({ act: index(a), label: `先${a.order.map((x) => v.ruleset.events[x]!.zh).join('，再')}` });
-  }
-
-  if (!v.pending && !v.milestones.length && legal.length) {
-    if (selection) buttons.push({ act: 'cancel', label: '返回' });
-    else {
-      if (focus) for (const k of new Set(legal.filter((a) => startsWith(a, focus!)).map(kindOf))) {
-        const label = k === 'plant' ? '种下' : k === 'exchange' ? '与苗圃交换' : k === 'trade_propose' ? '提议交易' : `发动${skillText(v.ruleset, v.ruleset.cards[focus]!.skill).zh}`;
-        buttons.push({ act: `use:${k}`, label, primary: k === 'plant' || k === 'trade_propose' });
-      }
-      if (legal.some((a) => a.type === 'ability')) buttons.push({ act: 'ability', label: '发动专属技能' });
-      for (const a of legal) {
-        if (a.type === 'trade_pass') buttons.push({ act: index(a), label: '跳过交易' });
-        if (a.type === 'end_turn') buttons.push({ act: index(a), label: '结束回合', primary: !v.turn?.actionLeft && !v.turn?.extraPlants });
-      }
-    }
-  }
-  return { view: v, legal, selection, focus, prompt, buttons, messages: s.messages, result: s.result };
+  const where = { hand: '你的手牌', nursery: '苗圃', discard: '弃牌堆', other: '对方公开的牌' }[zone] ?? '';
+  openSheet({ view: () => cardSheet(v, id, where, [...buttons, { label: '关闭', act: 'close' }], note) });
 }
+
+function openAbility(): void {
+  const v = table!.view;
+  const list = options().filter((a) => a.type === 'ability');
+  const first = list[0];
+  if (!first) return;
+  const text = v.ruleset.parks[v.players[ME]!.park]!.ability;
+  if (tokensOf(first).length > 0) return pick('专属技能', `${text}。整局一次。`, list, '发动');
+  openSheet({ view: () => ({ title: '专属技能', body: `<p>${text}。</p><p>整局只能用一次，现在发动吗？</p>`, buttons: [button(table!.legal.find((a) => a.type === 'ability')!, '发动', true), { label: '先不用', act: 'close' }] }) });
+}
+
+function openCall(card = ''): void {
+  const list = options().filter((a) => a.type === 'call');
+  if (list.length) pick('喊价', '公开一张手牌，再选一种想要的属性。其他人各自决定要不要响应，你从中选一张，也可以全部拒绝。每轮一次。', list, '喊价', [], card ? [card] : []);
+}
+
+// ---------- 画面 ----------
 
 function render(): void {
-  // 整页重画；保留键盘焦点和手牌滚动位置
-  const active = (document.activeElement as HTMLElement | null)?.dataset?.act;
-  const scroll = app.querySelector('.hand')?.scrollLeft ?? 0;
-  app.innerHTML = renderGame(screen());
-  document.getElementById('speed')!.textContent = `速度：${SPEEDS[speed]![0]}`;
-  const hand = app.querySelector('.hand');
-  if (hand) hand.scrollLeft = scroll;
-  if (active) app.querySelector<HTMLElement>(`[data-act="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
+  if (!table) return;
+  const d = dock();
+  const main = app.querySelector('.table');
+  const keep = [main?.scrollTop ?? 0, app.querySelector('.hand')?.scrollLeft ?? 0, app.querySelector('.hand')?.scrollTop ?? 0] as const;
+  const focused = (document.activeElement as HTMLElement | null)?.dataset?.act;
+  app.innerHTML = renderGame({ view: table.view, ...d, messages: table.messages.map((m) => m.text), speed: SPEEDS[speed]![0], tutor: sheet ? null : tip(), tutorial: !!tutorial() });
+  if (main) app.querySelector('.table')!.scrollTop = keep[0];
+  const hand = app.querySelector('.hand')!;
+  hand.scrollLeft = keep[1];
+  hand.scrollTop = keep[2];
+  if (focused && !sheet) app.querySelector<HTMLElement>(`[data-act="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  highlight();
 }
 
-function onCard(token: string): void {
-  if (!session) return;
-  if (!selection) {
-    focus = focus === token ? null : token;
-    return render();
+/** 教程：标出当前要看或要点的地方。 */
+function highlight(): void {
+  const t = tutorial();
+  const b = t?.beat;
+  for (const el of document.querySelectorAll('.hl')) el.classList.remove('hl');
+  if (!t || !b || b.kind === 'auto') return;
+  const root: ParentNode = sheet ? dlg : app;
+  let el = root.querySelector<HTMLElement>(b.focus);
+  // 弹层里选好之后，指向确认按钮
+  if (sheet && (!el || el.classList.contains('picked'))) el = dlg.querySelector<HTMLElement>('.sheet-foot .primary:enabled') ?? el;
+  if (!el && !sheet) el = app.querySelector<HTMLElement>('.dock .btns .primary:enabled');
+  if (!el || el.classList.contains('sheet')) return;
+  el.classList.add('hl');
+  const key = t.index * 2 + (sheet ? 1 : 0);
+  if (tutorShown !== key || sheet) {
+    tutorShown = key;
+    el.scrollIntoView({ block: 'nearest', inline: 'center' });
+    if (!sheet && el.closest('.table')) el.scrollIntoView({ block: 'center' });
   }
-  selection = toggle(selection, token);
-  const a = complete(selection);
-  if (a && !selection.confirm) return act(a);
-  render();
 }
 
-function open(html: string): void {
-  dlg.innerHTML = html;
-  if (!dlg.open) dlg.showModal();
+function openSheet(s: Sheet): void {
+  clearTimeout(timer);
+  sheet = s;
+  drawSheet();
+  if (table) render(); // 教程说明移到弹层里
 }
+
+function drawSheet(): void {
+  if (!sheet) return;
+  const top = dlg.open ? dlg.querySelector('.sheet-body')?.scrollTop ?? 0 : 0;
+  const focused = (document.activeElement as HTMLElement | null)?.dataset?.act;
+  dlg.innerHTML = sheetHtml(sheet.view(), tutorBar(tip()));
+  if (!dlg.open) dlg.showModal();
+  dlg.querySelector('.sheet-body')!.scrollTop = top;
+  (focused ? dlg.querySelector<HTMLElement>(`[data-act="${CSS.escape(focused)}"]`) : dlg.querySelector<HTMLElement>('h2'))?.focus({ preventScroll: true });
+  highlight();
+}
+
+function closeSheet(): void {
+  sheet = null;
+  if (dlg.open) dlg.close();
+}
+
+/** 关掉弹层，回到桌面继续。必须看完的弹层不能关。 */
+function dismiss(): void {
+  if (!sheet || sheet.view().sticky) return;
+  closeSheet();
+  if (table) {
+    render();
+    schedule();
+  }
+}
+
+function openRules(): void {
+  openSheet({ view: () => ({ title: '规则书', body: rulebook(createRuleset()), buttons: [{ label: '打印或存为PDF', act: 'print', primary: true }, { label: '关闭', act: 'close' }], wide: true }) });
+}
+
+// ---------- 事件 ----------
+
+dlg.addEventListener('cancel', (ev) => {
+  ev.preventDefault();
+  dismiss();
+});
+
+document.addEventListener('pointerdown', () => { pressing = true; });
+// click 紧跟在 pointerup 之后，等它处理完再放开
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => setTimeout(() => { pressing = false; }));
 
 document.addEventListener('click', (ev) => {
-  if (ev.target === dlg) return dlg.close();
+  if (ev.target === dlg) return dismiss();
   const el = (ev.target as Element).closest<HTMLElement>('[data-act]');
-  if (!el) return;
-  const [cmd, ...rest] = el.dataset.act!.split(':');
-  const arg = rest.join(':');
-  const legal = session?.legal ?? [];
+  if (!el || el.matches(':disabled')) return;
+  const [cmd = '', a = '', b = ''] = el.dataset.act!.split('|');
+  const v = table?.view;
   switch (cmd) {
-    case 'card': return onCard(arg);
-    case 'do': return legal[Number(arg)] && act(legal[Number(arg)]!);
-    case 'use': {
-      const options = legal.filter((a) => kindOf(a) === arg && startsWith(a, focus!));
-      if (arg === 'plant') return act(options[0]!);
-      let [prompt, confirm] = PICK_PROMPT[arg]!;
-      if (arg === 'exchange' && options.some((a) => tokensOf(a).length > 2)) {
-        [prompt, confirm] = ['选苗圃中要换来的植物；也可再选一张手牌，一共换两张，然后确认', true];
-      }
-      selection = { prompt, confirm, options, fixed: [focus!], picks: [] };
-      return render();
+    // 首页和菜单
+    case 'about': return openSheet({ view: () => ABOUT });
+    case 'rules': return openRules();
+    case 'print': printArea.innerHTML = rulebook(createRuleset()); return window.print();
+    case 'toc': return document.getElementById(`rule-${a}`)?.scrollIntoView({ block: 'start' });
+    case 'help': return openSheet({ view: () => helpSheet(createRuleset()) });
+    case 'tutorial': {
+      const at = table ? 0 : Number(load('tut') ?? 0);
+      return begin(new Tutorial(at));
     }
-    case 'ability': {
-      const options = legal.filter((a) => a.type === 'ability');
-      if (options.length === 1 && tokensOf(options[0]!).length === 0) return act(options[0]!);
-      focus = null;
-      selection = abilitySelection(options);
-      return render();
+    case 'tut-next': {
+      const t = tutorial();
+      if (t?.beat?.kind !== 'say') return;
+      closeSheet();
+      t.next();
+      return update();
+    }
+    case 'tut-quit': return toStart();
+    case 'tut-play': return begin(newSession());
+    case 'resume': {
+      if (resume()) return;
+      renderStart();
+      return openSheet({ view: () => ({ title: '无法继续', body: '<p>规则数据已更新，旧的对局不能接着玩。</p>', buttons: [{ label: '知道了', act: 'close', primary: true }] }) });
+    }
+    case 'again': return begin(newSession());
+    case 'home': return toStart();
+    case 'close': return dismiss();
+    case 'menu': return openSheet({ view: () => ({
+      title: '菜单', body: tutorial() ? '<p>退出后，下次可以接着看。</p>' : '<p>进度会自动保存，离开后可以继续。</p>',
+      buttons: [{ label: '继续玩', act: 'close', primary: true }, { label: '回到首页', act: 'home' }, { label: '规则书', act: 'rules' }, { label: '关于', act: 'about' }],
+    }) });
+    case 'speed': speed = (speed + 1) % SPEEDS.length; save('speed', speed); render(); return schedule();
+  }
+  if (!table || !v) return;
+  switch (cmd) {
+    case 'log': return openSheet({ view: () => logSheet(table!.messages) });
+    case 'board': return openSheet({ view: () => boardSheet(v) });
+    case 'discards': return openSheet({ view: () => listSheet('弃牌堆', v, v.discard) });
+    case 'seat': {
+      return openSheet({ view: () => seatSheet(v, Number(a)) });
+    }
+    case 'result': return showResult();
+    case 'round-next':
+      closeSheet();
+      (table as Session).step();
+      return update();
+    // 牌
+    case 'card': return openCard(a, b);
+    case 'look': return openSheet({ view: () => cardSheet(v, a, Number(b) === ME ? '已种在你的公园' : `已种在${playerName(v, Number(b))}`, [{ label: '关闭', act: 'close', primary: true }]) });
+    case 'tok': {
+      if (!sheet?.sel) return;
+      sheet.sel = toggle(sheet.sel, a, (t) => groupOf(v, t));
+      return drawSheet();
     }
     case 'confirm': {
-      const a = selection && complete(selection);
-      return a ? act(a) : undefined;
+      const done = sheet?.sel && complete(sheet.sel);
+      return done ? act(done) : undefined;
     }
-    case 'cancel': selection = null; return render();
-    case 'speed': speed = (speed + 1) % SPEEDS.length; save('speed', speed); return render();
-    case 'milestone': return open(renderMilestone(session!.view, legal));
-    case 'help': return open(helpHtml());
-    case 'about': return open(ABOUT);
-    case 'close': return dlg.close();
-    case 'quit':
-      if (session?.over) return toStart();
-      return open('<h2>离开这一局？</h2><p>进度已保存，可以在开始页继续。</p><div class="btns"><button class="btn primary" data-act="start">离开</button><button class="btn" data-act="close">继续玩</button></div>');
-    case 'start': case 'again': return toStart();
-    case 'result': return session?.result ? open(renderResult(session.view, session.result)) : undefined;
-    case 'copylog': {
-      navigator.clipboard?.writeText(JSON.stringify(session?.saved)).then(() => (el.textContent = '已复制'), () => (el.textContent = '无法复制'));
-      return;
+    case 'do': return table.legal[Number(a)] && act(table.legal[Number(a)]!);
+    case 'decide': return decide();
+    case 'ability': return openAbility();
+    case 'call': return openCall(a);
+    case 'exchange': {
+      const list = options().filter((x) => x.type === 'exchange');
+      const two = list.some((x) => x.give.length > 1);
+      return pick('与苗圃交换', two ? `${perkText(v.ruleset, 'acqua').zh}：可换一张或两张，换出和换入的张数要相同。` : '选一张手牌，再选一张苗圃中的植物。', list, '交换', [], [a]);
     }
-    case 'resume': {
-      const s = load('game') as Saved | null;
-      try { if (s) return begin(new Session(s.setup, s.log)); } catch { /* 规则数据已更新，旧档不能重放 */ }
-      save('game', null);
-      renderStart();
-      return open('<h2>无法继续</h2><p>规则数据已更新，旧的对局不能接着玩。</p><div class="btns"><button class="btn primary" data-act="close">知道了</button></div>');
+    case 'ask-done': return act({ type: 'trade_done' });
+    case 'ready': return act({ type: 'ready' });
+    case 'place': {
+      const me = v.players[ME]!;
+      const place: Action = { type: 'place', card: b, use: a === 'skill' ? 'skill' : 'plant' };
+      if (freeSlots(v) > 0) return act(place);
+      // 名额已满：收回一张再扣。要竖放时，优先收回已竖放的那张
+      const old = (a === 'skill' ? me.placed.find((x) => x.use === 'skill') : undefined) ?? me.placed.at(-1)!;
+      return act({ type: 'unplace', card: old.card! }, place);
     }
   }
 });
-
-function toStart(): void {
-  clearTimeout(timer);
-  session = null;
-  if (dlg.open) dlg.close();
-  renderStart();
-}
 
 document.addEventListener('change', (ev) => {
   const form = (ev.target as Element).closest<HTMLFormElement>('#setup');
@@ -321,32 +568,11 @@ document.addEventListener('submit', (ev) => {
   ev.preventDefault();
   readSetup(ev.target as HTMLFormElement);
   save('setup', { ...setup, seed: '' });
-  begin(new Session({ ...setup, seed: setup.seed || Math.random().toString(36).slice(2, 10) }));
+  begin(newSession(setup.seed));
+  setup.seed = '';
 });
 
-// ---------- 说明 ----------
-
-const ABOUT = `<h2>关于</h2>
-<p>《Parchi in gioco! 米兰公园大作战》是一款3–6人卡牌桌游的网页试玩版，规则仍在调整。</p>
-<p>植物的属性是为游戏设定的简化标签，不代表植物的全部生态功能。</p>
-<p>“公共价值”是游戏指标，不是对真实公园的评价。</p>
-<p>本游戏与公园管理机构、米兰市政府及任何品牌无关。</p>
-<div class="btns"><button class="btn primary" data-act="close">关闭</button></div>`;
-
-function helpHtml(): string {
-  const rs = createRuleset();
-  const c = rs.config;
-  const skills = ['protezione', 'propagazione', 'trapianto', 'rigenerazione', 'scambio'] as const;
-  return `<h2>规则</h2>
-  <p>开局每人发${c.starting_hand}张手牌，选${c.starting_planted}张种下。共${c.rounds}轮，实体版每局约${rs.abilities.durationMinutes.join('–')}分钟。每轮：</p>
-  <ol><li>公布一张城市事件。</li><li>每人可与别人交换一张手牌。</li><li>轮流行动：抽一张牌；可用一张手牌换苗圃的一张；然后种下一张手牌，或弃掉一张手牌发动它的技能。</li><li>所有人行动后结算事件。</li></ol>
-  <h3>里程碑</h3><p>某种属性首次达到${c.milestone_threshold}个时，立即二选一：拿${c.milestone_points}分，或激活长期能力。每种属性整局一次。能力在属性不足${c.milestone_threshold}个时暂停，恢复后自动生效。</p>
-  <ul>${ATTRIBUTES.map((a) => `<li>${chip(a)} <b>${perkText(rs, a).zh}</b>：${perkText(rs, a).text}</li>`).join('')}</ul>
-  <h3>计分</h3><ul><li>每张已种植的植物${c.points_per_plant}分。</li><li>两项公园目标，各按属性数量计分：${Object.entries(c.goal_points).map(([k, n]) => `${k}个${n}分`).join('，')}，取最高一档。</li><li>里程碑积分和事件积分。</li>${c.hand_cards_per_point ? `<li>剩余手牌每${c.hand_cards_per_point}张1分。</li>` : ''}</ul>
-  <h3>属性</h3><p class="chips">${(Object.keys(ATTR) as Attribute[]).map((a) => `${chip(a)} ${ATTR[a].it}`).join(' ')}</p>
-  <h3>植物技能</h3><ul>${skills.map((k) => `<li><b>${skillText(rs, k).zh} ${skillText(rs, k).it}</b>：${skillText(rs, k).text}</li>`).join('')}</ul>
-  <h3>事件</h3><ul>${Object.values(rs.events).map((e) => `<li><b>${e.zh} ${e.it}</b>：${effectText(e.effect)}</li>`).join('')}</ul>
-  <div class="btns"><button class="btn primary" data-act="close">关闭</button></div>`;
-}
-
-renderStart();
+// 刷新或切回来时，直接回到原来的地方
+const active = load('active');
+if (active === 'tut') begin(new Tutorial(Number(load('tut') ?? 0)));
+else if (active !== 'game' || !resume()) renderStart();

@@ -1,10 +1,10 @@
 import {
-  applyAction, createRuleset, currentActor, legalActions, newGame, nextInt, seedToState,
-  type Action, type CardId, type EventId, type GameEvent, type GameState, type NewGameOptions, type ParkId, type PlayerId, type Ruleset, type Attribute, type MilestoneChoice,
+  applyAction, createRuleset, legalActions, newGame, nextInt, seedToState, SYSTEM, waitingFor,
+  type Action, type CardId, type EventId, type GameEvent, type GameState, type NewGameOptions, type ParkId, type PlayerId, type Ruleset, type Attribute, type MilestoneChoice, type Phase, type Use,
 } from '../src/engine/index.ts';
 
 export function allCards(s: GameState): CardId[] {
-  return [...s.deck, ...s.discard, ...s.nursery, ...s.players.flatMap((p) => [...p.hand, ...p.planted])];
+  return [...s.deck, ...s.discard, ...s.nursery, ...s.players.flatMap((p) => [...p.hand, ...p.planted, ...p.placed.map((x) => x.card)])];
 }
 
 export interface Setup {
@@ -20,11 +20,15 @@ export interface Setup {
   deckTop?: string[];
   emptyDeck?: boolean;
   start?: PlayerId;
+  /** 默认 trade。 */
+  phase?: 'trade' | 'commit';
+  /** 已公布过的轮数，默认第1轮。 */
+  round?: number;
   /** 各座位已作出的里程碑选择。 */
   milestones?: Partial<Record<Attribute, MilestoneChoice>>[];
 }
 
-/** 摆出一个局面，停在第一轮起始玩家的行动阶段（已抽牌）。其余牌全部放回牌堆。 */
+/** 摆出一个局面，停在交易阶段（已抽牌）或扣牌阶段。其余牌全部放回牌堆。 */
 export function setup(o: Setup): GameState {
   const ruleset = o.ruleset ?? createRuleset();
   const parks = o.parks ?? ['nord', 'forlanini', 'stella'];
@@ -46,70 +50,90 @@ export function setup(o: Setup): GameState {
   // 牌堆为空的局面，多余的牌移出游戏
   s.deck = o.emptyDeck ? [] : [...pool, ...top.reverse()];
   s.currentEvent = o.event ?? 'topi';
-  s.eventDeck = Object.keys(ruleset.events).filter((e) => e !== s.currentEvent).slice(0, ruleset.config.rounds - 1);
+  s.round = o.round ?? 1;
+  s.eventDeck = Object.keys(ruleset.events).filter((e) => e !== s.currentEvent).slice(0, ruleset.config.rounds - s.round);
   s.startPlayer = o.start ?? 0;
-  s.round = 1;
-  s.phase = 'turn';
-  s.cursor = 0;
+  s.phase = o.phase ?? 'trade';
   s.pending = null;
-  const effect = ruleset.events[s.currentEvent]!.effect;
-  s.turn = {
-    exchangeOpen: !effect.block_nursery_trade,
-    actionLeft: true, extraPlants: effect.type === 'extra_plant' ? effect.cards : 0, acted: false,
-  };
+  const { effect } = ruleset.events[s.currentEvent]!;
+  for (const p of s.players) {
+    p.extraPlants = effect.type === 'extra_plant' ? effect.cards : 0;
+    p.doneTrading = s.phase === 'commit';
+  }
   return s;
 }
 
 /** 开局并完成开局种植（各选第一张）。 */
 export function opened(opts: NewGameOptions): GameState {
   let s = newGame(opts).state;
-  while (s.pending?.type === 'opening') s = applyAction(s, legalActions(s)[0]!).state;
+  while (s.pending?.type === 'opening') s = act(s, waitingFor(s)[0]!, 'first').state;
   return s;
 }
 
-export function play(s: GameState, ...actions: Action[]): { state: GameState; events: GameEvent[] } {
+function act(s: GameState, player: PlayerId, a: Action | 'first') {
+  return applyAction(s, player, a === 'first' ? legalActions(s, player)[0]! : a);
+}
+
+export type Step = [PlayerId, Action];
+export interface Played { state: GameState; events: GameEvent[] }
+
+export function play(s: GameState, ...steps: Step[]): Played {
   const events: GameEvent[] = [];
-  for (const a of actions) {
-    const r = applyAction(s, a);
+  for (const [player, a] of steps) {
+    const r = applyAction(s, player, a);
     s = r.state;
     events.push(...r.events);
   }
   return { state: s, events };
 }
 
-/** 直接跳到本轮事件结算：假设最后一位玩家正要结束回合。 */
-export function resolve(s: GameState): { state: GameState; events: GameEvent[] } {
+/** 直接亮牌：各座位扣下的牌写成“牌:用途”，没写的座位视为没扣牌。 */
+export function reveal(s: GameState, placed: Record<number, string[]>): Played {
   const t = structuredClone(s);
-  t.cursor = t.players.length - 1;
-  t.turn = { exchangeOpen: false, actionLeft: false, extraPlants: 0, acted: true };
-  return applyAction(t, { type: 'end_turn' });
+  t.phase = 'commit';
+  t.players.forEach((p, i) => {
+    p.doneTrading = p.ready = true;
+    for (const x of placed[i] ?? []) {
+      const [card, use] = x.split(':') as [CardId, Use];
+      p.hand.splice(p.hand.indexOf(card), 1);
+      p.placed.push({ card, use });
+    }
+  });
+  t.next = 'reveal';
+  return applyAction(t, SYSTEM, { type: 'advance' });
 }
+
+/** 直接结算本轮事件。 */
+export function resolve(s: GameState): Played {
+  const t = structuredClone(s);
+  Object.assign(t, { phase: 'reveal' satisfies Phase, next: 'event', pending: null });
+  return applyAction(t, SYSTEM, { type: 'advance' });
+}
+
+export const advance = (s: GameState): Played => applyAction(s, SYSTEM, { type: 'advance' });
 
 export function randomGame(opts: NewGameOptions, onStep?: (s: GameState, events: GameEvent[]) => void): GameState {
   let { state } = newGame(opts);
   const rng = { rng: seedToState(`bot-${opts.seed}`) };
-  for (let i = 0; currentActor(state) !== null; i++) {
-    if (i > 2000) throw new Error('对局没有结束');
+  const pick = <T>(xs: readonly T[]): T => xs[nextInt(rng, xs.length)]!;
+  for (let i = 0; waitingFor(state).length > 0; i++) {
+    if (i > 3000) throw new Error('对局没有结束');
+    // 偶尔让已确认扣牌的玩家撤回
+    const back = nextInt(rng, 12) === 0 ? state.players.flatMap((_, p) => (legalActions(state, p)[0]?.type === 'unready' ? [p] : [])) : [];
+    const player = pick(back.length ? back : waitingFor(state));
     // 先抽动作类型再抽动作，避免组合数多的动作淹没其他动作
-    const legal = legalActions(state);
-    if (!legal.length) throw new Error('行动者没有合法动作');
-    const kinds = [...new Set(legal.map(kind))];
-    const k = kinds[nextInt(rng, kinds.length)];
-    const options = legal.filter((a) => kind(a) === k);
-    const r = applyAction(state, options[nextInt(rng, options.length)]!);
+    const legal = legalActions(state, player);
+    if (!legal.length) throw new Error('被等待的玩家没有合法动作');
+    const k = pick([...new Set(legal.map(kind))]);
+    const r = applyAction(state, player, pick(legal.filter((a) => kind(a) === k)));
     state = r.state;
     onStep?.(state, r.events);
   }
   return state;
 }
 
-/** 把出现的里程碑全部选为 choice。 */
-export function settle(s: GameState, choice: MilestoneChoice = 'points'): GameState {
-  while (s.milestones.length) s = applyAction(s, legalActions(s).find((a) => a.type === 'milestone' && a.choice === choice)!).state;
-  return s;
-}
-
 export function kind(a: Action): string {
-  return a.type === 'skill' ? a.skill : a.type === 'milestone' ? `milestone_${a.choice}` : a.type === 'respond' ? `respond_${a.with}` : a.type;
+  return a.type === 'skill' ? a.skill : a.type === 'milestone' ? `milestone_${a.choice}` : a.type === 'respond' ? `respond_${a.with}`
+    : a.type === 'place' ? `place_${a.use}` : a.type === 'ability' ? a.ability : a.type;
 }
-export const kinds = (s: GameState): string[] => [...new Set(legalActions(s).map(kind))];
+export const kinds = (s: GameState, player = 0): string[] => [...new Set(legalActions(s, player).map(kind))];

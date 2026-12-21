@@ -14,8 +14,9 @@ const HELP = `用法：npm run sim -- [选项]
   --seed 1                 种子
   --set milestone_points=3 临时改 config.json 中的一项，可重复
   --override '<JSON>'      临时改其他数值，可含 config、abilities、eventEffects；也可写 @文件名
-  --style full|greedy      电脑玩家：完整，或只交换和种植（默认 full）
-  --random-milestones      里程碑随机选择，用来测量拿分与拿能力的真实差别
+  --style full|easy|greedy 电脑玩家：普通、轻松，或只交换和种植（默认 full）
+  --ability-test           逐座公园对比开启和关闭专属技能的胜率
+  --measure-abilities      测量六项能力各值多少分（改了规则后据此更新 src/ai/tuning.json）
   --baseline               第11节参考表的简化规则（同时使用 greedy）
   --json                   输出原始统计
   --workers N              并行数（默认为 CPU 数）`;
@@ -31,14 +32,14 @@ async function main(): Promise<void> {
     options: {
       players: { type: 'string', default: '4' }, games: { type: 'string', default: '2000' }, seed: { type: 'string', default: '1' },
       style: { type: 'string', default: 'full' }, override: { type: 'string', default: '{}' }, set: { type: 'string', multiple: true, default: [] },
-      workers: { type: 'string', default: String(availableParallelism()) }, 'random-milestones': { type: 'boolean', default: false },
+      workers: { type: 'string', default: String(availableParallelism()) }, 'measure-abilities': { type: 'boolean', default: false }, 'ability-test': { type: 'boolean', default: false },
       baseline: { type: 'boolean', default: false }, json: { type: 'boolean', default: false }, help: { type: 'boolean', default: false },
     },
   });
   if (v.help) return console.log(HELP);
   const games = Number(v.games);
   const workers = Number(v.workers);
-  if (!(games >= 1) || !(workers >= 1) || !['full', 'greedy'].includes(v.style)) throw new Error(`参数有误\n${HELP}`);
+  if (!(games >= 1) || !(workers >= 1) || !['full', 'easy', 'greedy'].includes(v.style)) throw new Error(`参数有误\n${HELP}`);
   const overrides: RulesetOverrides = v.baseline ? baselineOverrides(createRuleset())
     : JSON.parse(v.override.startsWith('@') ? readFileSync(v.override.slice(1), 'utf8') : v.override);
   for (const pair of v.set) {
@@ -48,17 +49,36 @@ async function main(): Promise<void> {
   createRuleset(overrides); // 先校验
   const style = v.baseline ? 'greedy' : (v.style as Style);
 
-  const all: Record<string, SimReport> = {};
-  for (const players of v.players.split(',').map(Number)) {
+  const run = async (job: Omit<Job, 'games' | 'seed'>): Promise<SimReport> => {
     // 固定分片数，使结果只取决于种子和局数，与并行数无关
     const shards = Math.min(16, games);
-    const jobs = Array.from({ length: shards }, (_, i): Job => ({
-      overrides, players, style, seed: `${v.seed}:${i}`, randomMilestones: v['random-milestones'],
-      games: Math.floor(games / shards) + (i < games % shards ? 1 : 0),
-    }));
-    const report = mergeReports(await runAll(jobs, workers));
+    return mergeReports(await runAll(Array.from({ length: shards }, (_, i) => ({
+      ...job, seed: `${v.seed}:${i}`, games: Math.floor(games / shards) + (i < games % shards ? 1 : 0),
+    })), workers));
+  };
+
+  if (v['ability-test']) {
+    console.log(`\n### 专属技能开关对比  每格${games}局  种子${v.seed}\n`);
+    console.log('同一种子、同一座位各打一遍，只关掉这座公园的专属技能。提高超过5个百分点标为“偏强”。\n');
+    console.log('| 公园 | 人数 | 关闭 | 开启 | 提高（百分点） |\n|---|---|---|---|---|');
+    for (const park of Object.keys(createRuleset().parks)) for (const players of v.players.split(',').map(Number)) {
+      const rate = async (o: RulesetOverrides): Promise<number> => {
+        const k = (await run({ overrides: o, players, style, park })).parks[park]!;
+        return (100 * k.wins) / k.games;
+      };
+      const off: RulesetOverrides = { ...overrides, abilities: { ...overrides.abilities, parks: { ...overrides.abilities?.parks, [park]: null as never } } };
+      const [a, b] = [await rate(off), await rate(overrides)];
+      console.log(`| ${createRuleset().parks[park]!.name} | ${players} | ${a.toFixed(1)}% | ${b.toFixed(1)}% | ${(b - a).toFixed(1)}${b - a > 5 ? ' **偏强**' : ''} |`);
+    }
+    return;
+  }
+
+  const all: Record<string, SimReport> = {};
+  for (const players of v.players.split(',').map(Number)) {
+    const report = await run({ overrides, players, style, measureAbilities: v['measure-abilities'] });
     if (v.json) all[players] = report;
-    else print(report, `${players}人  ${games}局  种子${v.seed}  ${v.baseline ? '简化规则' : style}${v['random-milestones'] ? '  里程碑随机' : ''}`);
+    else if (v['measure-abilities']) printMeasure(report, players, games);
+    else print(report, `${players}人  ${games}局  种子${v.seed}  ${v.baseline ? '简化规则' : style}`);
   }
   if (v.json) console.log(JSON.stringify(all));
 }
@@ -78,6 +98,18 @@ async function runAll(jobs: Job[], workers: number): Promise<SimReport[]> {
   return out;
 }
 
+function printMeasure(r: SimReport, players: number, games: number): void {
+  console.log(`\n### 能力值多少分  ${players}人  ${games}局\n\n括号内为标准误的估计。\n`);
+  const rounds = r.milestones.bosco.points.map((_, i) => i).slice(1);
+  console.log(`| 能力 | ${rounds.map((i) => `第${i}轮`).join(' | ')} |\n|---|${rounds.map(() => '---|').join('')}`);
+  for (const a of ATTRIBUTES) {
+    console.log(`| ${createRuleset().abilities.milestones[a].zh} | ${rounds.map((i) => {
+      const [dud, real] = [r.milestones[a].points[i]!, r.milestones[a].ability[i]!];
+      return `${(real.score / real.n - dud.score / dud.n).toFixed(2)} (${(4 * Math.sqrt(1 / dud.n + 1 / real.n)).toFixed(2)})`; // 单人得分的标准差约为4
+    }).join(' | ')} |`);
+  }
+}
+
 function print(r: SimReport, title: string): void {
   const pct = (x: number): string => (Number.isFinite(x) ? `${(100 * x).toFixed(1)}%` : '—');
   const rs = createRuleset();
@@ -94,7 +126,7 @@ function print(r: SimReport, title: string): void {
   const sum = (xs: ChoiceStats[]): ChoiceStats => xs.reduce((a, b) => ({ n: a.n + b.n, wins: a.wins + b.wins, score: a.score + b.score }), { n: 0, wins: 0, score: 0 });
   const seats = r.games * r.players;
   if (ATTRIBUTES.some((a) => sum([...r.milestones[a].points, ...r.milestones[a].ability]).n > 0)) {
-    console.log('\n| 能力 | 人均触发 | 选能力 | 选能力后胜率 | 选拿分后胜率 | 每局发挥作用 |\n|---|---|---|---|---|---|');
+    console.log('\n| 里程碑 | 人均占领 | 其中拿能力 | 拿能力者胜率 | 拿分者胜率 | 能力每局发挥作用 |\n|---|---|---|---|---|---|');
     for (const a of ATTRIBUTES) {
       const [p, q] = [sum(r.milestones[a].points), sum(r.milestones[a].ability)];
       console.log(`| ${rs.abilities.milestones[a].zh} | ${((p.n + q.n) / seats).toFixed(2)} | ${pct(q.n / (p.n + q.n))} | ${pct(q.wins / q.n)} | ${pct(p.wins / p.n)} | ${(r.perks[a] / r.games).toFixed(2)} |`);
@@ -102,15 +134,18 @@ function print(r: SimReport, title: string): void {
     const rounds = r.milestones.bosco.points.map((_, i) => i).slice(1);
     console.log(`\n| 轮次 | ${rounds.join(' | ')} |\n|---|${rounds.map(() => '---|').join('')}`);
     const at = (i: number, c: 'points' | 'ability'): number => ATTRIBUTES.reduce((n, a) => n + r.milestones[a][c][i]!.n, 0);
-    console.log(`| 选能力的比例 | ${rounds.map((i) => pct(at(i, 'ability') / (at(i, 'ability') + at(i, 'points')))).join(' | ')} |`);
-    console.log(`| 人均触发次数 | ${rounds.map((i) => ((at(i, 'ability') + at(i, 'points')) / seats).toFixed(2)).join(' | ')} |`);
+    console.log(`| 其中拿能力 | ${rounds.map((i) => pct(at(i, 'ability') / (at(i, 'ability') + at(i, 'points')))).join(' | ')} |`);
+    console.log(`| 人均占领 | ${rounds.map((i) => ((at(i, 'ability') + at(i, 'points')) / seats).toFixed(2)).join(' | ')} |`);
   }
 
   const names: Record<SkillId, string> = { protezione: '庇护', propagazione: '育苗', trapianto: '移栽', rigenerazione: '再生', scambio: '资源调配' };
-  console.log(`\n- 共享胜利：${pct(r.shared / r.games)}`);
+  const claimed = ATTRIBUTES.reduce((n, a) => n + sum(r.milestones[a].points).n + sum(r.milestones[a].ability).n, 0);
+  const points = ATTRIBUTES.reduce((n, a) => n + sum(r.milestones[a].points).n, 0);
+  console.log(`\n- 里程碑：每人平均占领 ${(claimed / seats).toFixed(2)} 个，拿能力 ${pct(1 - points / claimed)}，拿分 ${pct(points / claimed)}；因名额用完而落空，每人 ${(r.missed / seats).toFixed(2)} 次`);
+  console.log(`- 共享胜利：${pct(r.shared / r.games)}`);
   console.log(`- 每局技能次数：${(Object.keys(names) as SkillId[]).map((k) => `${names[k]} ${(r.skills[k] / r.games).toFixed(2)}`).join('，')}`);
   console.log(`- 每局抵消：移栽 ${(r.blocked.trapianto / r.games).toFixed(2)}，事件 ${(r.blocked.event / r.games).toFixed(2)}`);
-  console.log(`- 每局交易：提议 ${(r.tradesProposed / r.games).toFixed(1)}，成交 ${(r.tradesDone / r.games).toFixed(1)}`);
+  console.log(`- 每局交易：喊价 ${(r.calls / r.games).toFixed(1)}，成交 ${(r.tradesDone / r.games).toFixed(1)}`);
   console.log(`- 首轮座次胜率：${r.seatWins.map((w) => pct(w / r.games)).join(' / ')}`);
   console.log(`- 人均种植 ${(r.planted / seats).toFixed(1)} 张，剩余手牌 ${(r.hand / seats).toFixed(1)} 张`);
 }
