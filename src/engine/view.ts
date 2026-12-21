@@ -1,10 +1,12 @@
 import { currentActor } from './legal.ts';
-import type { CardId, EventId, GameEvent, GameState, ParkId, Pending, Phase, PlayerId, Ruleset, TurnState } from './types.ts';
+import type { Attribute, CardId, MilestoneChoice, EventId, GameEvent, GameState, ParkId, Pending, Phase, PlayerId, Ruleset, TurnState } from './types.ts';
 
 export interface PublicPlayer {
   park: ParkId;
   planted: readonly CardId[];
   eventPoints: number;
+  milestones: Readonly<Partial<Record<Attribute, MilestoneChoice>>>;
+  milestonePoints: number;
   abilityUsed: boolean;
   handCount: number;
   trades: number;
@@ -21,6 +23,8 @@ export interface PlayerView {
   turn: TurnState | null;
   /** 与己无关的交易只显示双方，不显示牌。 */
   pending: Pending | { type: 'trade_hidden'; from: PlayerId; to: PlayerId } | null;
+  /** 等待选择的里程碑（公开信息）。 */
+  milestones: readonly { player: PlayerId; attribute: Attribute }[];
   hand: readonly CardId[];
   players: PublicPlayer[];
   nursery: readonly CardId[];
@@ -46,10 +50,13 @@ export function viewFor(s: GameState, me: PlayerId): PlayerView {
     phase: s.phase,
     startPlayer: s.startPlayer,
     turn: s.turn,
-    pending: hidden ? { type: 'trade_hidden', from: p.from, to: p.to } : p,
+    pending: hidden ? { type: 'trade_hidden', from: p.from, to: p.to }
+      : p?.type === 'opening' ? { ...p, chosen: p.chosen.map((c, i) => (i === me ? c : null)) } : p,
+    milestones: s.milestones,
     hand: mine.hand,
     players: s.players.map((q) => ({
-      park: q.park, planted: q.planted, eventPoints: q.eventPoints, abilityUsed: q.abilityUsed,
+      park: q.park, planted: q.planted, eventPoints: q.eventPoints,
+      milestones: q.milestones, milestonePoints: q.milestonePoints, abilityUsed: q.abilityUsed,
       handCount: q.hand.length, trades: q.trades,
     })),
     nursery: s.nursery,

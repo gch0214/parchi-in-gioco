@@ -1,6 +1,6 @@
 import {
   applyAction, createRuleset, currentActor, legalActions, newGame, nextInt, seedToState,
-  type Action, type CardId, type EventId, type GameEvent, type GameState, type NewGameOptions, type ParkId, type PlayerId, type Ruleset, type Version,
+  type Action, type CardId, type EventId, type GameEvent, type GameState, type NewGameOptions, type ParkId, type PlayerId, type Ruleset, type Attribute, type MilestoneChoice,
 } from '../src/engine/index.ts';
 
 export function allCards(s: GameState): CardId[] {
@@ -8,7 +8,6 @@ export function allCards(s: GameState): CardId[] {
 }
 
 export interface Setup {
-  version?: Version;
   ruleset?: Ruleset;
   parks?: ParkId[];
   event?: EventId;
@@ -21,11 +20,13 @@ export interface Setup {
   deckTop?: string[];
   emptyDeck?: boolean;
   start?: PlayerId;
+  /** 各座位已作出的里程碑选择。 */
+  milestones?: Partial<Record<Attribute, MilestoneChoice>>[];
 }
 
 /** 摆出一个局面，停在第一轮起始玩家的行动阶段（已抽牌）。其余牌全部放回牌堆。 */
 export function setup(o: Setup): GameState {
-  const ruleset = o.ruleset ?? createRuleset(o.version);
+  const ruleset = o.ruleset ?? createRuleset();
   const parks = o.parks ?? ['nord', 'forlanini', 'stella'];
   const s = structuredClone(newGame({ playerCount: parks.length, seed: 1, ruleset, parks }).state);
   const pool = Object.keys(ruleset.cards);
@@ -37,6 +38,7 @@ export function setup(o: Setup): GameState {
   s.players.forEach((p, i) => {
     p.hand = (o.hands?.[i] ?? []).map(take);
     p.planted = (o.planted?.[i] ?? []).map(take);
+    p.milestones = o.milestones?.[i] ?? {};
   });
   s.nursery = (o.nursery ?? []).map(take);
   s.discard = (o.discard ?? []).map(take);
@@ -44,16 +46,24 @@ export function setup(o: Setup): GameState {
   // 牌堆为空的局面，多余的牌移出游戏
   s.deck = o.emptyDeck ? [] : [...pool, ...top.reverse()];
   s.currentEvent = o.event ?? 'topi';
-  s.eventDeck = Object.keys(ruleset.events).filter((e) => e !== s.currentEvent).slice(0, ruleset.rules.rounds - 1);
+  s.eventDeck = Object.keys(ruleset.events).filter((e) => e !== s.currentEvent).slice(0, ruleset.config.rounds - 1);
   s.startPlayer = o.start ?? 0;
+  s.round = 1;
   s.phase = 'turn';
   s.cursor = 0;
   s.pending = null;
   const effect = ruleset.events[s.currentEvent]!.effect;
   s.turn = {
-    exchangeOpen: effect.type !== 'block_nursery_trade' && !effect.block_nursery_trade,
+    exchangeOpen: !effect.block_nursery_trade,
     actionLeft: true, extraPlants: effect.type === 'extra_plant' ? effect.cards : 0, acted: false,
   };
+  return s;
+}
+
+/** 开局并完成开局种植（各选第一张）。 */
+export function opened(opts: NewGameOptions): GameState {
+  let s = newGame(opts).state;
+  while (s.pending?.type === 'opening') s = applyAction(s, legalActions(s)[0]!).state;
   return s;
 }
 
@@ -93,7 +103,13 @@ export function randomGame(opts: NewGameOptions, onStep?: (s: GameState, events:
   return state;
 }
 
+/** 把出现的里程碑全部选为 choice。 */
+export function settle(s: GameState, choice: MilestoneChoice = 'points'): GameState {
+  while (s.milestones.length) s = applyAction(s, legalActions(s).find((a) => a.type === 'milestone' && a.choice === choice)!).state;
+  return s;
+}
+
 export function kind(a: Action): string {
-  return a.type === 'skill' ? a.skill : a.type === 'respond' ? `respond_${a.with}` : a.type;
+  return a.type === 'skill' ? a.skill : a.type === 'milestone' ? `milestone_${a.choice}` : a.type === 'respond' ? `respond_${a.with}` : a.type;
 }
 export const kinds = (s: GameState): string[] => [...new Set(legalActions(s).map(kind))];

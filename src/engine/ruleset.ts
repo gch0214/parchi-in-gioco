@@ -1,17 +1,18 @@
+import configJson from '../../data/config.json' with { type: 'json' };
+import abilitiesJson from '../../data/abilities.json' with { type: 'json' };
 import plantsJson from '../../data/plants.json' with { type: 'json' };
 import parksJson from '../../data/parks.json' with { type: 'json' };
 import eventsJson from '../../data/events.json' with { type: 'json' };
-import rulesJson from '../../data/rules.json' with { type: 'json' };
 import type {
-  Attribute, CardId, CityEvent, EventEffect, EventId, Park, ParkId, Plant, PlantId, Rules, Ruleset, SkillId, Version,
+  Abilities, Attribute, CardId, CityEvent, Config, EventEffect, EventId, Park, ParkId, Plant, PlantId, Ruleset,
 } from './types.ts';
 
 export const ATTRIBUTES: readonly Attribute[] = ['ombra', 'bosco', 'acqua', 'ornamento', 'pioniere', 'habitat'];
-export const DEFAULT_VERSION: Version = 'v0.2';
 
-/** 试验性改动，不必修改数据文件。规则按字段深度合并，数组和 null 整体替换。 */
+/** 试验性改动，不必修改数据文件。按字段深度合并；数组、goal_points 和 null 整体替换。 */
 export interface RulesetOverrides {
-  rules?: DeepPartial<Rules>;
+  config?: Partial<Config>;
+  abilities?: DeepPartial<Abilities>;
   eventEffects?: Record<EventId, EventEffect>;
 }
 
@@ -22,36 +23,30 @@ function merge<T>(base: T, patch: unknown): T {
   const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
   if (!isObj(base) || !isObj(patch)) return patch as T;
   const out: Record<string, unknown> = { ...base };
-  for (const [k, v] of Object.entries(patch)) out[k] = merge(out[k], v);
+  for (const [k, v] of Object.entries(patch)) {
+    if (!(k in base)) throw new Error(`未知配置项：${k}`); // 避免拼错后悄悄无效
+    out[k] = merge(out[k], v);
+  }
   return out as T;
 }
 
-export function createRuleset(version: Version = DEFAULT_VERSION, overrides: RulesetOverrides = {}): Ruleset {
-  const base = (rulesJson as unknown as Record<string, Rules>)[version];
-  if (!base) throw new Error(`未知规则版本：${version}`);
-  const rules = merge(base, overrides.rules);
+export function createRuleset(overrides: RulesetOverrides = {}): Ruleset {
+  const base: Config = configJson;
+  for (const k of Object.keys(overrides.config ?? {})) if (!(k in base)) throw new Error(`未知配置项：${k}`);
+  const config = { ...base, ...overrides.config };
+  const abilities = merge(abilitiesJson as unknown as Abilities, overrides.abilities);
 
   const plants: Record<PlantId, Plant> = {};
   const cards: Record<CardId, Plant> = {};
-  for (const p of plantsJson) {
-    const plant: Plant = {
-      ...p,
-      skill: p.skill as SkillId,
-      attributes: p.attributes[version] as Attribute[],
-    };
-    plants[p.id] = plant;
-    for (let i = 1; i <= p.copies; i++) cards[`${p.id}#${i}`] = plant;
+  for (const plant of plantsJson as Plant[]) {
+    plants[plant.id] = plant;
+    for (let i = 1; i <= plant.copies; i++) cards[`${plant.id}#${i}`] = plant;
   }
-
   const parks: Record<ParkId, Park> = {};
-  for (const p of parksJson) parks[p.id] = p as Park;
+  for (const p of parksJson as Park[]) parks[p.id] = p;
 
   const events: Record<EventId, CityEvent> = {};
-  for (const e of eventsJson) {
-    events[e.id] = { id: e.id, zh: e.zh, it: e.it, effect: overrides.eventEffects?.[e.id] ?? (e.effect[version] as EventEffect) };
-  }
-  for (const id of Object.keys(overrides.eventEffects ?? {})) {
-    if (!events[id]) throw new Error(`未知事件：${id}`);
-  }
-  return { version, rules, plants, parks, events, cards };
+  for (const e of eventsJson as CityEvent[]) events[e.id] = { ...e, effect: overrides.eventEffects?.[e.id] ?? e.effect };
+  for (const id of Object.keys(overrides.eventEffects ?? {})) if (!events[id]) throw new Error(`未知事件：${id}`);
+  return { config, abilities, plants, parks, events, cards };
 }

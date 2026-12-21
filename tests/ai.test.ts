@@ -6,8 +6,8 @@ import { setup } from './helpers.ts';
 
 const pick = (s: GameState, player = 0) => chooseAction(viewFor(s, player), legalActions(s), 'full', { rng: 1 });
 
-test.each(['v0.1', 'v0.2'] as const)('%s：两种电脑玩家都能打完3–6人局，且同种子结果相同', (version) => {
-  const ruleset = createRuleset(version);
+test('两种电脑玩家都能打完3–6人局，且同种子结果相同', () => {
+  const ruleset = createRuleset();
   for (const players of [3, 4, 5, 6]) for (const style of ['greedy', 'full'] as const) for (let i = 0; i < 4; i++) {
     const o = { ruleset, players, style, seed: `t${i}` };
     const a = playGame(o);
@@ -33,12 +33,13 @@ test('电脑玩家种下完成目标的牌，并用庇护保住要紧的植物',
   expect(pick(s)).toEqual({ type: 'plant', card: 'farnia#1' });
 
   const t = setup({ parks: ['portello', 'nord', 'cave'], hands: [['robinia'], ['platano']], planted: [['cedro'], ['farnia', 'olmo', 'farnia'], []] });
+  t.round = 5;
   const asked = applyAction(t, { type: 'skill', skill: 'trapianto', card: 'robinia#1', own: 'cedro#1', target: 1, theirs: 'olmo#1' }).state;
   expect(pick(asked, 1)).toEqual({ type: 'respond', with: 'protezione', card: 'platano#1' });
 });
 
 test('模拟统计自洽，分片合并等于相加', () => {
-  const o = { ruleset: createRuleset('v0.2'), players: 4, games: 20, style: 'full' as const };
+  const o = { ruleset: createRuleset(), players: 4, games: 20, style: 'full' as const };
   const a = simulate({ ...o, seed: 'a' });
   const b = simulate({ ...o, seed: 'b' });
   const m = mergeReports([a, b]);

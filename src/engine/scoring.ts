@@ -5,11 +5,13 @@ export interface Scorable {
   park: ParkId;
   planted: readonly CardId[];
   eventPoints: number;
+  milestonePoints: number;
 }
 
 export interface Score {
   planted: number;
   goals: { attribute: Attribute; count: number; points: number }[];
+  milestones: number;
   events: number;
   hand: number;
   total: number;
@@ -30,21 +32,27 @@ export function countSpecies(rs: Ruleset, planted: readonly CardId[]): number {
 }
 
 export function goalPoints(rs: Ruleset, count: number): number {
-  let best: { min: number; points: number } | null = null;
-  for (const t of rs.rules.scoring.goalTiers) if (count >= t.min && (!best || t.min > best.min)) best = t;
-  return best?.points ?? 0;
+  let min = 0;
+  let points = 0;
+  for (const [k, v] of Object.entries(rs.config.goal_points)) if (count >= Number(k) && Number(k) > min) [min, points] = [Number(k), v];
+  return points;
 }
 
 export function scoreOf(rs: Ruleset, p: Scorable, handCount: number): Score {
-  const s = rs.rules.scoring;
-  const planted = p.planted.length * s.perPlanted;
+  const { points_per_plant: per, hand_cards_per_point: cards } = rs.config;
+  const planted = p.planted.length * per;
   const goals = rs.parks[p.park]!.goals.map((attribute) => {
     const count = countAttribute(rs, p.planted, attribute);
     return { attribute, count, points: goalPoints(rs, count) };
   });
-  const hand = s.handCardsPerPoint ? Math.floor(handCount / s.handCardsPerPoint) : 0;
-  const total = planted + goals.reduce((a, g) => a + g.points, 0) + p.eventPoints + hand;
-  return { planted, goals, events: p.eventPoints, hand, total };
+  const hand = cards > 0 ? Math.floor(handCount / cards) : 0;
+  const total = planted + goals.reduce((a, g) => a + g.points, 0) + p.milestonePoints + p.eventPoints + hand;
+  return { planted, goals, milestones: p.milestonePoints, events: p.eventPoints, hand, total };
+}
+
+/** 达到最高一档目标所需的数量。 */
+export function goalTop(rs: Ruleset): number {
+  return Math.max(...Object.keys(rs.config.goal_points).map(Number));
 }
 
 export interface GameResult {

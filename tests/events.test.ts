@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { applyAction, currentActor, legalActions, type GameState } from '../src/engine/index.ts';
-import { allCards, kinds, play, resolve, setup } from './helpers.ts';
+import { allCards, kinds, play, resolve, settle, setup } from './helpers.ts';
 
 const points = (s: GameState) => s.players.map((p) => p.eventPoints);
 const parks = ['nord', 'forlanini', 'stella'];
@@ -11,42 +11,24 @@ test('most：并列都得分；全员为0时无人得分', () => {
   expect(points(resolve(setup({ parks, event: 'migrazione', planted: [['platano'], [], []] })).state)).toEqual([0, 0, 0]);
 });
 
-test('属性种类最多 / 植物种类最多', () => {
+test('属性种类最多', () => {
   const planted = [['farnia', 'olmo', 'tiglio'], ['platano', 'pioppo_bianco'], []];
-  // v0.2：玩家0有3种属性，玩家1有4种；v0.1：玩家0有3种植物，玩家1有2种
   expect(points(resolve(setup({ parks, event: 'verso_il_parco', planted })).state)).toEqual([0, 2, 0]);
-  expect(points(resolve(setup({ version: 'v0.1', parks, event: 'verso_il_parco', planted })).state)).toEqual([2, 0, 0]);
 });
 
-test('v0.1 高温：达到门槛者都得分', () => {
-  const s = setup({ version: 'v0.1', parks, event: 'ondata_di_calore', planted: [['platano', 'tiglio'], ['platano', 'tiglio', 'acero'], ['acero']] });
-  expect(points(resolve(s).state)).toEqual([2, 2, 0]);
-});
-
-test('v0.1 干旱：有水岸者各扣1分，可用庇护抵消', () => {
-  const s = resolve(setup({ version: 'v0.1', parks, event: 'siccita', hands: [[], ['platano']], planted: [['salice', 'ontano'], ['salice'], ['olmo']] })).state;
-  const end = play(s, { type: 'respond', with: 'pass' }, { type: 'respond', with: 'protezione', card: 'platano#1' }).state;
-  expect(points(end)).toEqual([-1, 0, 0]);
-  expect(end.round).toBe(2);
-});
-
-test('v0.2 暴风雨：弃2张；不足2张失去一张植物并保留手牌；什么都没有则无事', () => {
-  let s = resolve(setup({ parks: ['nord', 'forlanini', 'stella', 'cave'], event: 'temporale', hands: [['farnia', 'olmo', 'tiglio'], ['tiglio'], ['farnia'], []], planted: [[], ['salice', 'cedro'], [], []] })).state;
-  expect(currentActor(s)).toBe(0);
+test('暴风雨：自选弃2张手牌或失去一张植物；做不到的不能选；都做不到则无事', () => {
+  let s = resolve(setup({ parks: ['nord', 'forlanini', 'stella', 'sempione'], event: 'temporale', hands: [['farnia', 'olmo', 'tiglio'], ['tiglio'], ['farnia'], ['acero', 'olmo']], planted: [['cedro'], ['salice', 'cedro'], [], []] })).state;
+  expect(kinds(s)).toEqual(['discard', 'lose_planted', 'respond_protezione']);
   s = play(s, { type: 'discard', cards: ['farnia#1', 'tiglio#1'] }).state;
   expect(currentActor(s)).toBe(1);
   expect(kinds(s)).toEqual(['lose_planted']);
-  s = play(s, { type: 'lose_planted', card: 'cedro#1' }).state;
+  s = play(s, { type: 'lose_planted', cards: ['cedro#2'] }).state;
+  expect(currentActor(s)).toBe(3); // 玩家2两项都做不到
+  expect(kinds(s)).toEqual(['discard', 'respond_protezione']);
+  s = play(s, { type: 'discard', cards: ['acero#1', 'olmo#2'] }).state;
   expect(s.players.map((p) => p.hand.length)).toEqual([1, 1, 1, 0]);
-  expect(s.players[1]!.planted).toEqual(['salice#1']);
-  expect(s.discard).toEqual(['farnia#1', 'tiglio#1', 'cedro#1']);
+  expect(s.discard).toHaveLength(5);
   expect(s.round).toBe(2);
-});
-
-test('v0.1 暴风雨：弃1张，没有手牌则扣1分', () => {
-  const s = resolve(setup({ version: 'v0.1', parks, event: 'temporale', hands: [['farnia'], [], ['tiglio']] })).state;
-  const end = play(s, { type: 'discard', cards: ['farnia#1'] }, { type: 'respond', with: 'pass' }, { type: 'discard', cards: ['tiglio#1'] }).state;
-  expect(points(end)).toEqual([0, -1, 0]);
 });
 
 test('庇护与 Cave 技能都能抵消暴风雨', () => {
@@ -106,7 +88,7 @@ test('Nord：额外种植一张', () => {
   const s = setup({ parks: ['nord', 'sempione', 'stella'], hands: [['olmo', 'farnia', 'acero']] });
   const after = play(s, { type: 'plant', card: 'olmo#1' }).state;
   expect(currentActor(after)).toBe(0); // 主行动后仍可发动
-  const end = play(after, { type: 'ability', ability: 'extra_plant' }, { type: 'plant', card: 'farnia#1' }).state;
+  const end = settle(play(after, { type: 'ability', ability: 'extra_plant' }, { type: 'plant', card: 'farnia#1' }).state);
   expect(end.players[0]!.planted).toHaveLength(2);
   expect(currentActor(end)).toBe(1);
 });

@@ -19,9 +19,9 @@ export function tokensOf(a: Action): string[] {
   switch (a.type) {
     case 'trade_propose': return [a.give, playerToken(a.to)];
     case 'trade_answer': return a.give === null ? [] : [a.give];
-    case 'exchange': return [a.give, a.take];
-    case 'plant': case 'lose_planted': return [a.card];
-    case 'discard': return a.cards;
+    case 'exchange': return [...a.give, ...a.take];
+    case 'plant': return [a.card];
+    case 'open': case 'discard': case 'lose_planted': return a.cards;
     case 'respond': return a.with === 'protezione' ? [a.card] : [];
     case 'skill':
       if (a.skill === 'trapianto') return [a.card, a.own, a.theirs];
@@ -32,6 +32,11 @@ export function tokensOf(a: Action): string[] {
       return 'take' in a ? [a.take] : [];
     default: return [];
   }
+}
+
+/** 以某张手牌为起点的动作：等量交换时它可以是换出的任意一张，其余动作须是第一张。 */
+export function startsWith(a: Action, card: string): boolean {
+  return a.type === 'exchange' ? a.give.includes(card) : a.type !== 'ability' && tokensOf(a)[0] === card;
 }
 
 function matching(s: Selection): Action[] {

@@ -1,17 +1,21 @@
 import { expect, test } from 'vitest';
 import { currentActor, legalActions, sameAction, type Action, type GameState } from '../src/engine/index.ts';
-import { complete, pickable, toggle, tokensOf, type Selection } from '../src/ui/select.ts';
+import { complete, pickable, startsWith, toggle, tokensOf, type Selection } from '../src/ui/select.ts';
 import { ME, Session, type GameSetup } from '../src/ui/session.ts';
 import { randomGame, setup } from './helpers.ts';
 
-const base: GameSetup = { version: 'v0.2', playerCount: 4, seed: 'x', park: 'cave', style: 'full' };
+const base: GameSetup = { playerCount: 4, seed: 'x', park: 'cave', style: 'full' };
 
 test('逐张点选可以到达每一个合法动作，且不会选出别的动作', () => {
-  const s = setup({ parks: ['forlanini', 'nord', 'stella'], hands: [['ginkgo', 'cedro', 'robinia', 'ontano']], planted: [['farnia', 'olmo'], ['tiglio'], ['acero']], nursery: ['salice', 'carpino', 'betulla'], discard: ['platano'] });
-  const kind = (a: Action) => (a.type === 'skill' ? `${a.skill}:${a.card}` : a.type === 'exchange' ? `exchange:${a.give}` : a.type);
-  for (const a of legalActions(s).filter((x) => x.type !== 'plant')) {
-    const fixed = a.type === 'ability' ? [] : [tokensOf(a)[0]!];
-    let sel: Selection = { prompt: '', confirm: true, picks: [], fixed, options: legalActions(s).filter((b) => kind(b) === kind(a)) };
+  const s = setup({ parks: ['forlanini', 'nord', 'stella'], hands: [['ginkgo', 'cedro', 'robinia', 'ontano']], planted: [['salice', 'ontano'], ['tiglio'], ['acero']], nursery: ['salice', 'carpino', 'betulla'], milestones: [{ acqua: 'ability' }], discard: ['platano'] });
+  const kind = (a: Action) => (a.type === 'skill' ? a.skill : a.type);
+  const all = legalActions(s);
+  expect(all.some((a) => a.type === 'exchange' && a.give.length === 2)).toBe(true);
+  // 水系连通可从换出的任意一张手牌开始选
+  const cases = all.filter((x) => x.type !== 'plant').flatMap((a): { a: Action; start: string | null }[] => (a.type === 'ability' ? [{ a, start: null }] : a.type === 'exchange' ? a.give.map((start) => ({ a, start })) : [{ a, start: tokensOf(a)[0]! }]));
+  for (const { a, start } of cases) {
+    const fixed = start ? [start] : [];
+    let sel: Selection = { prompt: '', confirm: true, picks: [], fixed, options: all.filter((b) => kind(b) === kind(a) && (!start || startsWith(b, start))) };
     for (const t of tokensOf(a).filter((x) => !fixed.includes(x))) {
       expect(pickable(sel).has(t)).toBe(true);
       sel = toggle(sel, t);

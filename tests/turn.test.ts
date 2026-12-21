@@ -1,15 +1,26 @@
 import { expect, test } from 'vitest';
 import { applyAction, currentActor, legalActions, newGame, redactEvent, viewFor } from '../src/engine/index.ts';
-import { allCards, kinds, play, setup } from './helpers.ts';
+import { allCards, kinds, opened, play, settle, setup } from './helpers.ts';
 
-test('准备：手牌3张、苗圃3张、事件5张、公园不重复', () => {
+test('准备：开局秘密选一张种下，同时亮出，之后才翻苗圃', () => {
   for (const n of [3, 4, 5, 6]) {
-    const { state: s } = newGame({ playerCount: n, seed: n });
+    let s = newGame({ playerCount: n, seed: n }).state;
     expect(new Set(s.players.map((p) => p.park)).size).toBe(n);
-    expect(s.players.every((p) => p.hand.length === 3)).toBe(true);
+    expect(allCards(s)).toHaveLength(54);
+    for (let i = 0; i < n; i++) {
+      expect(currentActor(s)).toBe(i);
+      expect(s.nursery).toEqual([]);
+      expect(s.players.every((p) => p.hand.length === 3 && p.planted.length === 0)).toBe(true);
+      if (i > 0) {
+        const p = viewFor(s, i).pending;
+        expect(p?.type === 'opening' && p.chosen.every((c) => c === null)).toBe(true);
+      }
+      s = applyAction(s, legalActions(s)[1]!).state;
+    }
+    expect(s.players.every((p) => p.planted.length === 1)).toBe(true);
     expect(s.nursery).toHaveLength(3);
     expect(s.eventDeck).toHaveLength(4);
-    expect(allCards(s)).toHaveLength(54);
+    expect([s.round, allCards(s).length]).toEqual([1, 54]);
   }
   expect(() => newGame({ playerCount: 2, seed: 1 })).toThrow();
   expect(() => newGame({ playerCount: 7, seed: 1 })).toThrow();
@@ -17,7 +28,7 @@ test('准备：手牌3张、苗圃3张、事件5张、公园不重复', () => {
 
 test('苗圃交换每回合一次，且须在种植之前；非法动作被拒绝', () => {
   const s = setup({ hands: [['farnia', 'olmo', 'tiglio']], nursery: ['salice', 'cedro', 'acero'] });
-  const { state } = play(s, { type: 'exchange', give: 'farnia#1', take: 'salice#1' });
+  const { state } = play(s, { type: 'exchange', give: ['farnia#1'], take: ['salice#1'] });
   expect(state.nursery).toContain('farnia#1');
   expect(state.players[0]!.hand).toContain('salice#1');
   expect(kinds(state)).not.toContain('exchange');
@@ -43,7 +54,7 @@ test('城市造林日：可多种一张，也可种一张再发动技能，但�
   });
   const one = play(s, { type: 'plant', card: 'olmo#1' }).state;
   expect(kinds(one)).toEqual(expect.arrayContaining(['plant', 'propagazione', 'end_turn']));
-  const two = play(one, { type: 'plant', card: 'tiglio#1' }).state;
+  const two = settle(play(one, { type: 'plant', card: 'tiglio#1' }).state);
   expect(two.players[0]!.planted).toHaveLength(2);
   expect(currentActor(two)).toBe(1);
   const skillFirst = play(s, { type: 'skill', skill: 'propagazione', card: 'farnia#1', take: 'salice#1' }).state;
@@ -125,7 +136,7 @@ test('牌堆用尽时重洗；两堆皆空时跳过抽牌和补牌', () => {
 });
 
 test('交易：三步同意，每人每轮一次，失败不算完成', () => {
-  let { state: s } = newGame({ playerCount: 3, seed: 5 });
+  let s = opened({ playerCount: 3, seed: 5 });
   const a = currentActor(s)!;
   const b = (a + 1) % 3;
   const give = s.players[a]!.hand[0]!;
@@ -150,7 +161,7 @@ test('交易：三步同意，每人每轮一次，失败不算完成', () => {
 });
 
 test('玩家视角不含隐藏信息', () => {
-  const s = newGame({ playerCount: 4, seed: 9 }).state;
+  const s = opened({ playerCount: 4, seed: 9 });
   const { ruleset: _, ...view } = viewFor(s, 0);
   const text = JSON.stringify(view);
   for (const c of [...s.deck, ...s.players.slice(1).flatMap((p) => p.hand)]) expect(text).not.toContain(`"${c}"`);

@@ -1,0 +1,30 @@
+import { countAttribute } from './scoring.ts';
+import type { Attribute, CardId, MilestoneChoice, MilestoneRule, Ruleset } from './types.ts';
+
+interface Holder {
+  planted: readonly CardId[];
+  milestones: Partial<Record<Attribute, MilestoneChoice>>;
+}
+
+export type MilestoneStatus = 'none' | 'points' | 'active' | 'paused';
+
+/** 属性不足时能力暂停，恢复后自动生效，因此状态总是由当前数量推出。 */
+export function milestoneStatus(rs: Ruleset, p: Holder, a: Attribute): MilestoneStatus {
+  const m = p.milestones[a];
+  if (!m) return 'none';
+  if (m === 'points') return 'points';
+  return countAttribute(rs, p.planted, a) >= rs.config.milestone_threshold ? 'active' : 'paused';
+}
+
+/** 若该玩家有某类生效中的能力，返回其属性和参数。 */
+export function activePerk<T extends MilestoneRule['type']>(
+  rs: Ruleset, p: Holder, type: T,
+): (Extract<MilestoneRule, { type: T }> & { attribute: Attribute }) | null {
+  for (const a of Object.keys(p.milestones) as Attribute[]) {
+    const rule = rs.abilities.milestones[a];
+    if (rule.type === type && milestoneStatus(rs, p, a) === 'active') {
+      return { ...(rule as Extract<MilestoneRule, { type: T }>), attribute: a };
+    }
+  }
+  return null;
+}

@@ -1,0 +1,29 @@
+{
+  "milestones": {
+    "bosco": { "zh": "林下更新", "text": "自己回合抽牌时多抽{cards}张，然后弃掉同样张数的手牌", "type": "draw_discard", "cards": 1 },
+    "acqua": { "zh": "水系连通", "text": "自己回合与苗圃交换时，最多可换{cards}张", "type": "nursery_exchange", "cards": 2 },
+    "ombra": { "zh": "浓荫庇护", "text": "别人不能移栽你的植物；你不受夏季暴风雨影响", "type": "shelter" },
+    "ornamento": { "zh": "城市名片", "text": "玩家交易阶段，每轮可完成{trades}次交易", "type": "trades", "trades": 2 },
+    "pioniere": { "zh": "快速恢复", "text": "每次发动植物技能并结算后，抽{cards}张牌", "type": "draw_after_skill", "cards": 1 },
+    "habitat": { "zh": "生物走廊", "text": "结算“最多”类事件时，自己的数量加{plus}（实际至少要有1个）", "type": "event_count", "plus": 1 }
+  },
+  "parks": {
+    "sempione": { "type": "take_from_nursery" },
+    "montanelli": { "type": "event_bonus", "points": 2 },
+    "nord": { "type": "extra_plant", "cards": 1 },
+    "boscoincitta": { "type": "take_from_nursery", "requiresTrade": true },
+    "cave": { "type": "block" },
+    "stella": { "type": "take_from_discard" },
+    "portello": { "type": "order_events", "cards": 2 },
+    "forlanini": { "type": "exchange", "maxCards": 3 }
+  },
+  "skills": {
+    "protezione": { "enabled": true },
+    "propagazione": { "enabled": true },
+    "trapianto": { "enabled": true },
+    "rigenerazione": { "enabled": true },
+    "scambio": { "enabled": true, "maxCards": 2 }
+  },
+  "nurseryExchangeCards": 1,
+  "durationMinutes": [30, 45]
+}

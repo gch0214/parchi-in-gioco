@@ -1,7 +1,7 @@
 // 一局对战：持有 GameState，界面只拿到自己的 PlayerView 和合法动作。
 import {
   applyAction, createRuleset, currentActor, gameResult, legalActions, newGame, redactEvent, seedToState, shuffled, viewFor,
-  type Action, type GameEvent, type GameResult, type GameState, type LogEntry, type PlayerView, type Version,
+  type Action, type GameEvent, type GameResult, type GameState, type LogEntry, type PlayerView,
 } from '../engine/index.ts';
 import { chooseAction, type Style } from '../ai/index.ts';
 import { eventText } from './text.ts';
@@ -9,7 +9,6 @@ import { eventText } from './text.ts';
 export const ME = 0;
 
 export interface GameSetup {
-  version: Version;
   playerCount: number;
   seed: string;
   /** 空字符串表示随机。 */
@@ -22,11 +21,13 @@ export interface Saved { setup: GameSetup; log: LogEntry[] }
 export class Session {
   readonly setup: GameSetup;
   readonly messages: string[] = [];
+  /** 自己的能力刚发挥的作用，界面取走后清空。 */
+  notices: string[] = [];
   private state: GameState;
 
   constructor(setup: GameSetup, log: readonly LogEntry[] = []) {
     this.setup = setup;
-    const ruleset = createRuleset(setup.version);
+    const ruleset = createRuleset();
     const parks = shuffled({ rng: seedToState(`parks:${setup.seed}`) }, Object.keys(ruleset.parks));
     if (setup.park) parks.unshift(...parks.splice(parks.indexOf(setup.park), 1));
     const r = newGame({ ruleset, seed: setup.seed, playerCount: setup.playerCount, parks: parks.slice(0, setup.playerCount) });
@@ -61,6 +62,7 @@ export class Session {
     for (const e of events) {
       const t = eventText(v, redactEvent(e, ME));
       if (t) this.messages.push(t);
+      if (t && e.type === 'perk' && e.player === ME) this.notices.push(t.replace('你的', ''));
     }
   }
 }

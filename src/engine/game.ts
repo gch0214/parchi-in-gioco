@@ -1,9 +1,10 @@
+import { activePerk } from './milestones.ts';
 import { currentActor, legalActions, nurseryExchangeBlocked, sameAction, seatAt, upcomingEvents } from './legal.ts';
 import { nextInt, seedToState, shuffled } from './rng.ts';
-import { createRuleset } from './ruleset.ts';
-import { countAttribute, countAttributeTypes, countSpecies } from './scoring.ts';
+import { ATTRIBUTES, createRuleset } from './ruleset.ts';
+import { countAttribute, countAttributeTypes } from './scoring.ts';
 import type {
-  Action, CardId, GameEvent, GameState, LogEntry, ParkId, PlayerId, PlayerState, Ruleset, StepResult,
+  Action, CardId, GameEvent, GameState, LogEntry, ParkId, PlayerId, PlayerState, Resume, Ruleset, StepResult,
 } from './types.ts';
 
 export interface NewGameOptions {
@@ -16,10 +17,11 @@ export interface NewGameOptions {
 
 export function newGame(opts: NewGameOptions): StepResult {
   const ruleset = opts.ruleset ?? createRuleset();
-  const { rules } = ruleset;
+  const { config } = ruleset;
+  const [min = 3, max = 6] = config.players;
   const n = opts.playerCount;
-  if (!Number.isInteger(n) || n < rules.minPlayers || n > rules.maxPlayers) {
-    throw new Error(`人数须为 ${rules.minPlayers}–${rules.maxPlayers}：${n}`);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new Error(`人数须为 ${min}–${max}：${n}`);
   }
   if (opts.parks && (opts.parks.length !== n || new Set(opts.parks).size !== n || opts.parks.some((p) => !ruleset.parks[p]))) {
     throw new Error('公园身份须与人数一致、有效且不重复');
@@ -29,23 +31,26 @@ export function newGame(opts: NewGameOptions): StepResult {
   // 即使指定了公园也照常洗牌，使其余随机结果不受影响
   const randomParks = shuffled(holder, Object.keys(ruleset.parks)).slice(0, n);
   const deck = shuffled(holder, Object.keys(ruleset.cards));
-  const eventDeck = shuffled(holder, Object.keys(ruleset.events)).slice(0, rules.rounds);
-  if (eventDeck.length < rules.rounds) throw new Error('事件牌不足');
-  const startPlayer = nextInt(holder, n);
+  const eventDeck = shuffled(holder, Object.keys(ruleset.events)).slice(0, config.rounds);
+  if (eventDeck.length < config.rounds) throw new Error('事件牌不足');
+  if (config.starting_planted > config.starting_hand) throw new Error('开局种植张数不能多于起始手牌');
 
   const players = (opts.parks ?? randomParks).map((park): PlayerState => ({
-    park, hand: [], planted: [], eventPoints: 0, abilityUsed: false, trades: 0, proposals: 0, knownEvents: [],
+    park, hand: [], planted: [], eventPoints: 0, milestones: {}, milestonePoints: 0, abilityUsed: false, trades: 0, proposals: 0, knownEvents: [],
   }));
-  for (let i = 0; i < rules.startingHand; i++) for (const p of players) p.hand.push(deck.pop()!);
+  for (let i = 0; i < config.starting_hand; i++) for (const p of players) p.hand.push(deck.pop()!);
 
   const s: GameState = {
     ruleset, seed: String(opts.seed), rng: holder.rng,
-    round: 0, phase: 'trade', startPlayer, cursor: 0, turn: null, pending: null,
+    round: 0, phase: 'opening', startPlayer: 0, cursor: 0, turn: null, pending: null, milestones: [], resume: null,
     players, deck, discard: [], nursery: [], eventDeck, currentEvent: '', pastEvents: [], log: [],
   };
   const events: GameEvent[] = [];
-  refillNursery(s, events);
-  startRound(s, events);
+  if (config.starting_planted > 0) {
+    s.pending = { type: 'opening', queue: players.map((_, i) => i), chosen: players.map(() => null) };
+  } else {
+    startFirstRound(s, events);
+  }
   return { state: s, events };
 }
 
@@ -72,9 +77,10 @@ function cloneState(s: GameState): GameState {
   return {
     ...s,
     turn: s.turn && { ...s.turn },
-    pending: s.pending && ('queue' in s.pending ? { ...s.pending, queue: s.pending.queue.slice() } : { ...s.pending }),
+    pending: clonePending(s.pending),
+    milestones: s.milestones.slice(),
     players: s.players.map((p) => ({
-      ...p, hand: p.hand.slice(), planted: p.planted.slice(), knownEvents: p.knownEvents.slice(),
+      ...p, milestones: { ...p.milestones }, hand: p.hand.slice(), planted: p.planted.slice(), knownEvents: p.knownEvents.slice(),
     })),
     deck: s.deck.slice(),
     discard: s.discard.slice(),
@@ -83,6 +89,12 @@ function cloneState(s: GameState): GameState {
     pastEvents: s.pastEvents.slice(),
     log: s.log.slice(),
   };
+}
+
+function clonePending(p: GameState['pending']): GameState['pending'] {
+  if (!p) return null;
+  if (p.type === 'opening') return { ...p, queue: p.queue.slice(), chosen: p.chosen.slice() };
+  return 'queue' in p ? { ...p, queue: p.queue.slice() } : { ...p };
 }
 
 // ---------- 牌的移动 ----------
@@ -108,7 +120,7 @@ function draw(s: GameState, ev: GameEvent[]): CardId | undefined {
 }
 
 function refillNursery(s: GameState, ev: GameEvent[]): void {
-  while (s.nursery.length < s.ruleset.rules.nurserySize) {
+  while (s.nursery.length < s.ruleset.config.nursery) {
     const card = draw(s, ev);
     if (!card) return;
     s.nursery.push(card);
@@ -123,7 +135,61 @@ function exchange(s: GameState, player: PlayerId, give: CardId[], take: CardId[]
   ev.push({ type: 'exchanged', player, give, take });
 }
 
+// ---------- 里程碑 ----------
+
+/** 已种植的牌变化后调用：找出首次达标的属性。全部选完（或没有）后从 resume 继续。 */
+function checkMilestones(s: GameState, resume: Resume, ev: GameEvent[]): void {
+  const { milestone_enabled, milestone_threshold } = s.ruleset.config;
+  s.resume = resume;
+  if (milestone_enabled) {
+    // 当前行动者先选，其余按座位顺序
+    const first = s.phase === 'turn' ? s.cursor : 0;
+    s.players.forEach((_, i) => {
+      const player = seatAt(s, first + i);
+      const p = s.players[player]!;
+      for (const attribute of ATTRIBUTES) {
+        if (!p.milestones[attribute] && countAttribute(s.ruleset, p.planted, attribute) >= milestone_threshold) {
+          s.milestones.push({ player, attribute });
+        }
+      }
+    });
+  }
+  continueAfterMilestones(s, ev);
+}
+
+function continueAfterMilestones(s: GameState, ev: GameEvent[]): void {
+  if (s.milestones.length > 0) return;
+  const resume = s.resume;
+  s.resume = null;
+  if (resume === 'start') return startFirstRound(s, ev);
+  if (resume === 'skill') drawAfterSkill(s, seatAt(s, s.cursor), ev);
+  settleTurn(s, ev);
+}
+
+/** 先锋能力：技能（含庇护和被抵消的技能）结算后抽牌。 */
+function drawAfterSkill(s: GameState, player: PlayerId, ev: GameEvent[]): void {
+  const perk = activePerk(s.ruleset, s.players[player]!, 'draw_after_skill');
+  if (perk && drawToHand(s, player, perk.cards, ev) > 0) ev.push({ type: 'perk', player, attribute: perk.attribute });
+}
+
+function drawToHand(s: GameState, player: PlayerId, n: number, ev: GameEvent[]): number {
+  for (let i = 0; i < n; i++) {
+    const card = draw(s, ev);
+    if (!card) return i;
+    s.players[player]!.hand.push(card);
+    ev.push({ type: 'drew', player, card, visibleTo: [player] });
+  }
+  return n;
+}
+
 // ---------- 流程 ----------
+
+/** 开局种植之后：翻苗圃、定起始玩家，进入第一轮。 */
+function startFirstRound(s: GameState, ev: GameEvent[]): void {
+  refillNursery(s, ev);
+  s.startPlayer = nextInt(s, s.players.length);
+  startRound(s, ev);
+}
 
 function startRound(s: GameState, ev: GameEvent[]): void {
   s.round++;
@@ -152,11 +218,7 @@ function settleTrade(s: GameState, ev: GameEvent[]): void {
 
 function startTurn(s: GameState, ev: GameEvent[]): void {
   const player = seatAt(s, s.cursor);
-  const card = draw(s, ev);
-  if (card) {
-    s.players[player]!.hand.push(card);
-    ev.push({ type: 'drew', player, card, visibleTo: [player] });
-  }
+  drawToHand(s, player, 1, ev);
   const e = s.ruleset.events[s.currentEvent]!.effect;
   s.turn = {
     exchangeOpen: !nurseryExchangeBlocked(s),
@@ -164,6 +226,13 @@ function startTurn(s: GameState, ev: GameEvent[]): void {
     extraPlants: e.type === 'extra_plant' ? e.cards : 0,
     acted: false,
   };
+  const perk = activePerk(s.ruleset, s.players[player]!, 'draw_discard');
+  const extra = perk ? drawToHand(s, player, perk.cards, ev) : 0;
+  if (perk && extra > 0) {
+    ev.push({ type: 'perk', player, attribute: perk.attribute });
+    s.pending = { type: 'draw_discard', player, cards: extra };
+    return;
+  }
   settleTurn(s, ev);
 }
 
@@ -183,7 +252,7 @@ function endRound(s: GameState, ev: GameEvent[]): void {
   s.pending = null;
   s.pastEvents.push(s.currentEvent);
   s.startPlayer = seatAt(s, 1);
-  if (s.round >= s.ruleset.rules.rounds) {
+  if (s.round >= s.ruleset.config.rounds) {
     s.phase = 'over';
     ev.push({ type: 'game_over' });
   } else {
@@ -205,26 +274,18 @@ function resolveEvent(s: GameState, ev: GameEvent[]): void {
       return awardMost(s, e.points, (p) => countAttribute(rs, p.planted, e.attribute), ev);
     case 'most_attribute_types':
       return awardMost(s, e.points, (p) => countAttributeTypes(rs, p.planted), ev);
-    case 'most_species':
-      return awardMost(s, e.points, (p) => countSpecies(rs, p.planted), ev);
-    case 'threshold':
-      return award(s, seats.filter((i) => countAttribute(rs, s.players[i]!.planted, e.attribute) >= e.min), e.points, ev);
-    case 'penalty':
-      s.pending = {
-        type: 'event_penalty',
-        queue: seats.filter((i) => countAttribute(rs, s.players[i]!.planted, e.attribute) > 0),
-      };
+    case 'storm': {
+      const queue: PlayerId[] = [];
+      for (const i of seats) {
+        const p = s.players[i]!;
+        const perk = activePerk(rs, p, 'shelter');
+        if (perk) ev.push({ type: 'perk', player: i, attribute: perk.attribute });
+        // 两项都做不到的玩家不受影响
+        else if (p.hand.length >= e.discard || p.planted.length >= e.or_lose_planted) queue.push(i);
+      }
+      s.pending = { type: 'storm', queue };
       return settleQueue(s, ev);
-    case 'discard':
-      s.pending = {
-        type: 'event_discard',
-        // 手牌不足且无植物可失去的玩家不受影响
-        queue: seats.filter((i) => {
-          const p = s.players[i]!;
-          return p.hand.length >= e.cards || (e.otherwise === 'lose_one_planted' ? p.planted.length > 0 : !!e.otherwise_points);
-        }),
-      };
-      return settleQueue(s, ev);
+    }
     case 'pass_left_random': {
       // 先全部抽出，再同时交付
       const passed = s.players.map((p) => shuffled(s, p.hand).slice(0, e.cards));
@@ -236,15 +297,25 @@ function resolveEvent(s: GameState, ev: GameEvent[]): void {
       return endRound(s, ev);
     }
     case 'extra_plant':
-    case 'block_nursery_trade':
       return endRound(s, ev); // 效果已在行动阶段生效
   }
 }
 
 function awardMost(s: GameState, points: number, measure: (p: PlayerState) => number, ev: GameEvent[]): void {
-  const values = s.players.map(measure);
+  const actual = s.players.map(measure);
+  const perks = s.players.map((p, i) => (actual[i]! > 0 ? activePerk(s.ruleset, p, 'event_count') : null));
+  const values = actual.map((v, i) => v + (perks[i]?.plus ?? 0));
   const top = Math.max(...values);
-  award(s, top > 0 ? values.flatMap((v, i) => (v === top ? [i] : [])) : [], points, ev);
+  const winners = top > 0 ? values.flatMap((v, i) => (v === top ? [i] : [])) : [];
+  // 只有靠加成才得分时才提示
+  const topActual = Math.max(...actual);
+  for (const player of winners) {
+    const perk = perks[player];
+    if (perk && (actual[player]! < topActual || values.some((v, i) => i !== player && v === top))) {
+      ev.push({ type: 'perk', player, attribute: perk.attribute });
+    }
+  }
+  award(s, winners, points, ev);
 }
 
 function award(s: GameState, winners: PlayerId[], points: number, ev: GameEvent[]): void {
@@ -254,7 +325,7 @@ function award(s: GameState, winners: PlayerId[], points: number, ev: GameEvent[
     queue: points > 0
       ? winners.filter((i) => {
           const p = s.players[i]!;
-          return !p.abilityUsed && s.ruleset.rules.abilities[p.park]?.type === 'event_bonus';
+          return !p.abilityUsed && s.ruleset.abilities.parks[p.park]?.type === 'event_bonus';
         })
       : [],
   };
@@ -281,6 +352,28 @@ function nextInQueue(s: GameState, ev: GameEvent[]): void {
 function perform(s: GameState, actor: PlayerId, a: Action, ev: GameEvent[]): void {
   const me = s.players[actor]!;
   switch (a.type) {
+    case 'open': {
+      const p = s.pending;
+      if (p?.type !== 'opening') break;
+      p.chosen[actor] = a.cards;
+      p.queue.shift();
+      if (p.queue.length > 0) return;
+      s.pending = null;
+      p.chosen.forEach((cards, player) => {
+        const owner = s.players[player]!;
+        for (const c of cards!) move(owner.hand, owner.planted, c);
+        ev.push({ type: 'opened', player, cards: cards! });
+      });
+      return checkMilestones(s, 'start', ev);
+    }
+
+    case 'milestone':
+      s.milestones = s.milestones.filter((m) => m.player !== actor || m.attribute !== a.attribute);
+      me.milestones[a.attribute] = a.choice;
+      if (a.choice === 'points') me.milestonePoints += s.ruleset.config.milestone_points;
+      ev.push({ type: 'milestone', player: actor, attribute: a.attribute, choice: a.choice });
+      return continueAfterMilestones(s, ev);
+
     case 'trade_pass':
       s.cursor++;
       return settleTrade(s, ev);
@@ -309,7 +402,10 @@ function perform(s: GameState, actor: PlayerId, a: Action, ev: GameEvent[]): voi
 
     case 'exchange':
       s.turn!.exchangeOpen = false;
-      exchange(s, actor, [a.give], [a.take], ev);
+      exchange(s, actor, a.give, a.take, ev);
+      if (a.give.length > s.ruleset.abilities.nurseryExchangeCards) {
+        ev.push({ type: 'perk', player: actor, attribute: activePerk(s.ruleset, me, 'nursery_exchange')!.attribute });
+      }
       return settleTurn(s, ev);
 
     case 'plant': {
@@ -317,6 +413,7 @@ function perform(s: GameState, actor: PlayerId, a: Action, ev: GameEvent[]): voi
       ev.push({ type: 'planted', player: actor, card: a.card, from: 'hand' });
       if (s.pending?.type === 'must_plant') {
         s.pending = null; // 资源调配附带的种植，行动次数已扣
+        return checkMilestones(s, 'skill', ev);
       } else {
         const t = s.turn!;
         t.exchangeOpen = false;
@@ -325,7 +422,7 @@ function perform(s: GameState, actor: PlayerId, a: Action, ev: GameEvent[]): voi
         if (t.extraPlants > 0) t.extraPlants--;
         else t.actionLeft = false;
       }
-      return settleTurn(s, ev);
+      return checkMilestones(s, 'turn', ev);
     }
 
     case 'skill': {
@@ -338,7 +435,7 @@ function perform(s: GameState, actor: PlayerId, a: Action, ev: GameEvent[]): voi
         move(s.discard, me.planted, a.take);
         move(me.hand, s.discard, a.card);
         ev.push({ type: 'planted', player: actor, card: a.take, from: 'discard' });
-        return settleTurn(s, ev);
+        return checkMilestones(s, 'skill', ev);
       }
       move(me.hand, s.discard, a.card);
       switch (a.skill) {
@@ -346,7 +443,7 @@ function perform(s: GameState, actor: PlayerId, a: Action, ev: GameEvent[]): voi
           move(s.nursery, me.planted, a.take);
           ev.push({ type: 'planted', player: actor, card: a.take, from: 'nursery' });
           refillNursery(s, ev);
-          return settleTurn(s, ev);
+          return checkMilestones(s, 'skill', ev);
         case 'scambio':
           exchange(s, actor, a.give, a.take, ev);
           s.pending = { type: 'must_plant', player: actor };
@@ -376,12 +473,12 @@ function perform(s: GameState, actor: PlayerId, a: Action, ev: GameEvent[]): voi
           exchange(s, actor, a.give, a.take, ev);
           break;
         case 'extra_plant': {
-          const rule = s.ruleset.rules.abilities[me.park]!;
+          const rule = s.ruleset.abilities.parks[me.park]!;
           if (rule.type === 'extra_plant') s.turn!.extraPlants += rule.cards;
           break;
         }
         case 'order_events': {
-          const rule = s.ruleset.rules.abilities[me.park]!;
+          const rule = s.ruleset.abilities.parks[me.park]!;
           if (rule.type === 'order_events') me.knownEvents = upcomingEvents(s, rule.cards);
           s.pending = { type: 'order_events', player: actor };
           ev.push({ type: 'events_seen', player: actor, events: me.knownEvents.slice(), visibleTo: [actor] });
@@ -405,15 +502,19 @@ function perform(s: GameState, actor: PlayerId, a: Action, ev: GameEvent[]): voi
     case 'discard':
       for (const c of a.cards) move(me.hand, s.discard, c);
       ev.push({ type: 'discarded', player: actor, cards: a.cards });
+      if (s.pending?.type === 'draw_discard') {
+        s.pending = null;
+        return settleTurn(s, ev);
+      }
       return nextInQueue(s, ev);
 
     case 'lose_planted':
-      move(me.planted, s.discard, a.card);
-      ev.push({ type: 'lost_planted', player: actor, card: a.card });
+      for (const c of a.cards) move(me.planted, s.discard, c);
+      ev.push({ type: 'lost_planted', player: actor, cards: a.cards });
       return nextInQueue(s, ev);
 
     case 'event_bonus': {
-      const rule = s.ruleset.rules.abilities[me.park];
+      const rule = s.ruleset.abilities.parks[me.park];
       if (a.use && rule?.type === 'event_bonus') {
         useAbility(s, actor, ev);
         addPoints(s, actor, rule.points, 'ability', ev);
@@ -439,8 +540,13 @@ function finishTrade(
   if (deal) {
     move(a.hand, b.hand, deal.give);
     move(b.hand, a.hand, deal.get);
-    a.trades++;
-    b.trades++;
+    for (const player of [from, to]) {
+      const p = s.players[player]!;
+      p.trades++;
+      if (p.trades > s.ruleset.config.trades_per_round) {
+        ev.push({ type: 'perk', player, attribute: activePerk(s.ruleset, p, 'trades')!.attribute });
+      }
+    }
     ev.push({ type: 'trade_done', player: from, to, give: deal.give, get: deal.get, visibleTo: [from, to] });
   } else {
     ev.push({ type: 'trade_failed', player: from, to });
@@ -470,14 +576,11 @@ function respond(s: GameState, actor: PlayerId, a: Extract<Action, { type: 'resp
       move(me.planted, from.planted, p.theirs);
       ev.push({ type: 'trapianto_done', player: p.from, to: actor, own: p.own, theirs: p.theirs });
     }
-    return settleTurn(s, ev);
+    if (a.with === 'protezione') drawAfterSkill(s, actor, ev);
+    return checkMilestones(s, 'skill', ev);
   }
 
-  if (!blocked) {
-    const e = s.ruleset.events[s.currentEvent]!.effect;
-    if (e.type === 'penalty') addPoints(s, actor, e.points, 'event', ev);
-    else if (e.type === 'discard' && e.otherwise_points) addPoints(s, actor, e.otherwise_points, 'event', ev);
-  }
+  if (a.with === 'protezione') drawAfterSkill(s, actor, ev);
   nextInQueue(s, ev);
 }
 

@@ -1,15 +1,16 @@
 import './style.css';
-import { createRuleset, type Action, type Attribute, type CardId } from '../engine/index.ts';
+import { ATTRIBUTES, createRuleset, type Action, type Attribute, type CardId } from '../engine/index.ts';
 import { SCENE } from './icons.ts';
-import { chip, renderGame, renderResult, type Button, type Screen } from './render.ts';
-import { complete, toggle, tokensOf, type Selection } from './select.ts';
+import { chip, renderGame, renderMilestone, renderResult, type Button, type Screen } from './render.ts';
+import { complete, startsWith, toggle, tokensOf, type Selection } from './select.ts';
 import { Session, type GameSetup, type Saved } from './session.ts';
-import { ATTR, effectText, playerName, skillText } from './text.ts';
+import { ATTR, effectText, perkText, playerName, skillText } from './text.ts';
 
 const app = document.getElementById('app')!;
+const toasts = document.getElementById('toasts')!;
 const dlg = document.getElementById('dlg') as HTMLDialogElement;
 const SPEEDS = [['慢', 1500], ['正常', 750], ['快', 120]] as const;
-const KEY = 'parchi:v1';
+const KEY = 'parchi:v3';
 
 let session: Session | null = null;
 let selection: Selection | null = null;
@@ -19,7 +20,7 @@ let resultShown = false;
 let quiet = false;
 let speed = Number(load('speed') ?? 1);
 if (!SPEEDS[speed]) speed = 1;
-let setup: GameSetup = { version: 'v0.2', playerCount: 4, seed: '', park: '', style: 'full', ...(load('setup') as Partial<GameSetup> | null) };
+let setup: GameSetup = { playerCount: 4, seed: '', park: '', style: 'full', ...(load('setup') as Partial<GameSetup> | null) };
 
 function load(k: string): unknown {
   try { return JSON.parse(localStorage.getItem(`${KEY}:${k}`) ?? 'null'); } catch { return null; }
@@ -34,7 +35,7 @@ function save(k: string, v: unknown): void {
 // ---------- 开始页 ----------
 
 function renderStart(): void {
-  const rs = createRuleset(setup.version);
+  const rs = createRuleset();
   const saved = load('game') as Saved | null;
   const radio = (name: keyof GameSetup, value: string, label: string): string =>
     `<label class="opt"><input type="radio" name="${name}" value="${value}" ${String(setup[name]) === value ? 'checked' : ''}><span>${label}</span></label>`;
@@ -46,7 +47,6 @@ function renderStart(): void {
       <fieldset><legend>电脑水平</legend>${radio('style', 'greedy', '入门：只种植和换牌')}${radio('style', 'full', '标准：会交易和用技能')}</fieldset>
       <fieldset class="parks"><legend>你的公园</legend>${radio('park', '', '<b>随机</b>')}${Object.values(rs.parks).map((p) =>
         radio('park', p.id, `<b>${p.name}</b> ${p.role}<span class="chips">${p.goals.map((g) => chip(g)).join('')}</span><small>${p.ability}</small>`)).join('')}</fieldset>
-      <fieldset><legend>规则版本</legend>${radio('version', 'v0.2', 'v0.2 修改版')}${radio('version', 'v0.1', 'v0.1 原始版')}</fieldset>
       <label class="seed" for="seed">种子（留空则随机；同一种子牌序相同）<input id="seed" name="seed" value="" autocomplete="off" maxlength="40"></label>
       <div class="btns"><button class="btn primary" type="submit">开始</button><button class="btn" type="button" data-act="help">规则</button><button class="btn" type="button" data-act="about">关于</button></div>
     </form></div></div>`;
@@ -55,7 +55,6 @@ function renderStart(): void {
 function readSetup(form: HTMLFormElement): void {
   const f = new FormData(form);
   setup = {
-    version: f.get('version') === 'v0.1' ? 'v0.1' : 'v0.2',
     playerCount: Number(f.get('playerCount')),
     style: f.get('style') === 'greedy' ? 'greedy' : 'full',
     park: String(f.get('park') ?? ''),
@@ -82,6 +81,8 @@ function advance(): void {
   const legal = session.legal;
   selection = legal.length ? autoSelection(legal) : null;
   render();
+  notify();
+  if (legal[0]?.type === 'milestone') return open(renderMilestone(session.view, legal));
   if (session.over) {
     if (!resultShown) {
       resultShown = true;
@@ -99,8 +100,20 @@ function advance(): void {
   }
 }
 
+/** 能力生效的短暂提示。 */
+function notify(): void {
+  for (const text of session!.notices.splice(0)) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = text;
+    toasts.append(el);
+    setTimeout(() => el.remove(), 3200);
+  }
+}
+
 function act(a: Action): void {
   if (!session) return;
+  if (dlg.open) dlg.close();
   selection = null;
   focus = null;
   session.apply(a);
@@ -110,15 +123,19 @@ function act(a: Action): void {
 /** 必须立即作出的选择，直接进入选牌状态。 */
 function autoSelection(legal: Action[]): Selection | null {
   const v = session!.view;
+  if (v.milestones.length) return null;
   const make = (prompt: string, options: Action[], confirm = true): Selection => ({ prompt, options, fixed: [], picks: [], confirm });
   switch (v.pending?.type) {
     case 'must_plant': return make('资源调配：选一张手牌种下', legal, false);
     case 'trade_answer': return make(`${playerName(v, v.pending.from)}出示${v.ruleset.cards[v.pending.give]!.zh}（${v.ruleset.cards[v.pending.give]!.attributes.map((a) => ATTR[a].zh).join('、')}），想和你换一张。选一张手牌回换，或拒绝`, legal.filter((a) => a.type === 'trade_answer' && a.give !== null));
-    case 'event_discard': {
-      const discard = legal.filter((a) => a.type === 'discard');
-      if (discard.length) return make(`暴风雨：选${discard[0]!.type === 'discard' ? discard[0]!.cards.length : 0}张手牌弃掉`, discard);
-      const lose = legal.filter((a) => a.type === 'lose_planted');
-      return lose.length ? make('暴风雨：手牌不足，选一张自己公园里的植物失去', lose) : null;
+    case 'opening': return make(`开局种植：选${v.ruleset.config.starting_planted}张手牌种下，所有人同时亮出`, legal);
+    case 'draw_discard': return make(`${perkText(v.ruleset, 'bosco').zh}：多抽了${v.pending.cards}张，现在选${v.pending.cards}张手牌弃掉`, legal);
+    case 'storm': {
+      const e = v.ruleset.events[v.currentEvent]!.effect;
+      if (e.type !== 'storm') return null;
+      const can = (t: Action['type']): boolean => legal.some((a) => a.type === t);
+      const ways = [can('discard') ? `选${e.discard}张手牌弃掉` : '', can('lose_planted') ? `选自己公园里的${e.or_lose_planted}张植物失去` : ''].filter(Boolean);
+      return make(`暴风雨：${ways.join('，或')}`, legal.filter((a) => a.type === 'discard' || a.type === 'lose_planted'));
     }
     default: return null;
   }
@@ -154,6 +171,9 @@ function screen(): Screen {
     buttons.push({ label: '查看结果', act: 'result', primary: true }, { label: '再来一局', act: 'again' });
   } else if (!legal.length) {
     prompt = v.actor === null ? '' : `${playerName(v, v.actor)}正在考虑`;
+  } else if (v.milestones.length) {
+    prompt = '里程碑：拿分还是拿能力？';
+    buttons.push({ label: '作出选择', act: 'milestone', primary: true });
   } else if (selection) {
     prompt = selection.prompt;
   } else if (v.pending) {
@@ -172,6 +192,7 @@ function screen(): Screen {
   }
 
   for (const a of legal) {
+    if (v.milestones.length) break;
     if (selection && !(selection.fixed.length === 0 && v.pending)) break;
     if (a.type === 'respond') {
       buttons.push({
@@ -184,10 +205,10 @@ function screen(): Screen {
     else if (a.type === 'order_events') buttons.push({ act: index(a), label: `先${a.order.map((x) => v.ruleset.events[x]!.zh).join('，再')}` });
   }
 
-  if (!v.pending && legal.length) {
+  if (!v.pending && !v.milestones.length && legal.length) {
     if (selection) buttons.push({ act: 'cancel', label: '返回' });
     else {
-      if (focus) for (const k of new Set(legal.filter((a) => tokensOf(a)[0] === focus && a.type !== 'ability').map(kindOf))) {
+      if (focus) for (const k of new Set(legal.filter((a) => startsWith(a, focus!)).map(kindOf))) {
         const label = k === 'plant' ? '种下' : k === 'exchange' ? '与苗圃交换' : k === 'trade_propose' ? '提议交易' : `发动${skillText(v.ruleset, v.ruleset.cards[focus]!.skill).zh}`;
         buttons.push({ act: `use:${k}`, label, primary: k === 'plant' || k === 'trade_propose' });
       }
@@ -240,9 +261,12 @@ document.addEventListener('click', (ev) => {
     case 'card': return onCard(arg);
     case 'do': return legal[Number(arg)] && act(legal[Number(arg)]!);
     case 'use': {
-      const options = legal.filter((a) => kindOf(a) === arg && tokensOf(a)[0] === focus);
+      const options = legal.filter((a) => kindOf(a) === arg && startsWith(a, focus!));
       if (arg === 'plant') return act(options[0]!);
-      const [prompt, confirm] = PICK_PROMPT[arg]!;
+      let [prompt, confirm] = PICK_PROMPT[arg]!;
+      if (arg === 'exchange' && options.some((a) => tokensOf(a).length > 2)) {
+        [prompt, confirm] = ['选苗圃中要换来的植物；也可再选一张手牌，一共换两张，然后确认', true];
+      }
       selection = { prompt, confirm, options, fixed: [focus!], picks: [] };
       return render();
     }
@@ -259,6 +283,7 @@ document.addEventListener('click', (ev) => {
     }
     case 'cancel': selection = null; return render();
     case 'speed': speed = (speed + 1) % SPEEDS.length; save('speed', speed); return render();
+    case 'milestone': return open(renderMilestone(session!.view, legal));
     case 'help': return open(helpHtml());
     case 'about': return open(ABOUT);
     case 'close': return dlg.close();
@@ -309,13 +334,15 @@ const ABOUT = `<h2>关于</h2>
 <div class="btns"><button class="btn primary" data-act="close">关闭</button></div>`;
 
 function helpHtml(): string {
-  const rs = createRuleset(session?.setup.version ?? setup.version);
-  const { scoring } = rs.rules;
+  const rs = createRuleset();
+  const c = rs.config;
   const skills = ['protezione', 'propagazione', 'trapianto', 'rigenerazione', 'scambio'] as const;
-  return `<h2>规则（${rs.version}）</h2>
-  <p>共${rs.rules.rounds}轮，每局约${rs.rules.durationMinutes.join('–')}分钟（实体版）。每轮：</p>
+  return `<h2>规则</h2>
+  <p>开局每人发${c.starting_hand}张手牌，选${c.starting_planted}张种下。共${c.rounds}轮，实体版每局约${rs.abilities.durationMinutes.join('–')}分钟。每轮：</p>
   <ol><li>公布一张城市事件。</li><li>每人可与别人交换一张手牌。</li><li>轮流行动：抽一张牌；可用一张手牌换苗圃的一张；然后种下一张手牌，或弃掉一张手牌发动它的技能。</li><li>所有人行动后结算事件。</li></ol>
-  <h3>计分</h3><ul><li>每张已种植的植物${scoring.perPlanted}分。</li><li>两项公园目标，各按属性数量计分：${scoring.goalTiers.map((t) => `${t.min}个${t.points}分`).join('，')}，取最高一档。</li><li>事件积分。</li>${scoring.handCardsPerPoint ? `<li>剩余手牌每${scoring.handCardsPerPoint}张1分。</li>` : ''}</ul>
+  <h3>里程碑</h3><p>某种属性首次达到${c.milestone_threshold}个时，立即二选一：拿${c.milestone_points}分，或激活长期能力。每种属性整局一次。能力在属性不足${c.milestone_threshold}个时暂停，恢复后自动生效。</p>
+  <ul>${ATTRIBUTES.map((a) => `<li>${chip(a)} <b>${perkText(rs, a).zh}</b>：${perkText(rs, a).text}</li>`).join('')}</ul>
+  <h3>计分</h3><ul><li>每张已种植的植物${c.points_per_plant}分。</li><li>两项公园目标，各按属性数量计分：${Object.entries(c.goal_points).map(([k, n]) => `${k}个${n}分`).join('，')}，取最高一档。</li><li>里程碑积分和事件积分。</li>${c.hand_cards_per_point ? `<li>剩余手牌每${c.hand_cards_per_point}张1分。</li>` : ''}</ul>
   <h3>属性</h3><p class="chips">${(Object.keys(ATTR) as Attribute[]).map((a) => `${chip(a)} ${ATTR[a].it}`).join(' ')}</p>
   <h3>植物技能</h3><ul>${skills.map((k) => `<li><b>${skillText(rs, k).zh} ${skillText(rs, k).it}</b>：${skillText(rs, k).text}</li>`).join('')}</ul>
   <h3>事件</h3><ul>${Object.values(rs.events).map((e) => `<li><b>${e.zh} ${e.it}</b>：${effectText(e.effect)}</li>`).join('')}</ul>
