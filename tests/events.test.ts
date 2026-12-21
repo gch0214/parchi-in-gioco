@@ -42,9 +42,9 @@ test('鼠鼠大迁徙：同时传给左侧，手牌数不变，空手者只收�
   expect(end.players.map((p) => p.hand)).toEqual([['olmo#1'], ['farnia#1'], []]);
 });
 
-test('起始玩家每轮左移，五轮后结束', () => {
+test('起始玩家每轮左移，六轮后结束', () => {
   let s = setup({ parks });
-  for (let r = 1; r <= 5; r++) {
+  for (let r = 1; r <= 6; r++) {
     expect([s.round, s.startPlayer]).toEqual([r, (r - 1) % 3]);
     s.currentEvent = 'topi';
     s = structuredClone(advance(resolve(s).state).state);
@@ -64,7 +64,7 @@ test('Sempione：弃掉苗圃，重新翻开三张；整局一次；手牌不变
   expect(state.discard).toEqual(['salice#1', 'cedro#1', 'acero#1']);
   expect(state.players[0]!.hand).toEqual(['olmo#1']);
   expect(kinds(state)).not.toContain('refresh_nursery');
-  expect(allCards(state)).toHaveLength(54);
+  expect(allCards(state)).toHaveLength(57);
 });
 
 test('Montanelli：得事件积分时可额外加1分，整局一次', () => {
@@ -132,7 +132,7 @@ test('Portello：看两张并定序，只有自己知道；不足两张不能发
   const look = play(s, [0, { type: 'ability', ability: 'order_events' }]);
   expect(look.events.find((e) => e.type === 'events_seen')).toMatchObject({ events: [a, b], visibleTo: [0] });
   const end = play(look.state, [0, { type: 'order_events', order: [b, a] }]).state;
-  expect([end.eventDeck.at(-1), end.eventDeck.at(-2), end.eventDeck.length]).toEqual([b, a, 4]);
+  expect([end.eventDeck.at(-1), end.eventDeck.at(-2), end.eventDeck.length]).toEqual([b, a, 5]);
   const next = advance(resolve(end).state).state;
   expect(next.currentEvent).toBe(b);
   expect(next.players[0]!.knownEvents).toEqual([a]);
@@ -146,4 +146,14 @@ test('Forlanini：最多两张等量交换，不占用苗圃交换', () => {
   const end = play(s, [0, { type: 'ability', ability: 'exchange', give: ['olmo#1', 'farnia#1'], take: ['salice#1', 'cedro#1'] }]).state;
   expect(end.players[0]!.hand).toEqual(['tiglio#1', 'salice#1', 'cedro#1']);
   expect(legalActions(end, 0).some((a) => a.type === 'exchange')).toBe(true);
+});
+
+test('牌不够时先重洗弃牌堆，再从起始玩家依次抽，抽不到的跳过', () => {
+  const s = setup({ parks, event: 'topi', start: 0, emptyDeck: true, nursery: ['salice', 'cedro', 'acero'], discard: ['farnia', 'olmo'] });
+  // 下一轮的起始玩家是1号，两张牌归1号和2号
+  const r = advance(resolve(s).state);
+  expect(r.state.round).toBe(2);
+  expect(r.state.players.map((p) => p.hand.length)).toEqual([0, 1, 1]);
+  expect(r.events.filter((e) => e.type === 'deck_reshuffled' || e.type === 'draw_failed')).toEqual([{ type: 'deck_reshuffled', cards: 2 }, { type: 'draw_failed', player: 0 }]);
+  expect(r.state.phase).toBe('trade');
 });

@@ -22,6 +22,14 @@ export function slotText(rs: Ruleset): string {
   return [...by].map(([k, ns]) => `${ns.length > 1 ? `${ns[0]}–${ns.at(-1)}` : ns[0]}人局${k}个`).join('，');
 }
 
+/** 如“每种3张，欧洲栎、银杏、垂柳各4张”。 */
+function copiesText(plants: Ruleset['plants'][string][]): string {
+  const usual = Math.min(...plants.map((p) => p.copies));
+  const more = plants.filter((p) => p.copies > usual);
+  if (more.length === 0) return `每种${usual}张`;
+  return `${more.map((p) => p.zh).join('、')}各${more[0]!.copies}张，其余每种${usual}张`;
+}
+
 export function rulebook(rs: Ruleset): string {
   const c = rs.config;
   const [min = 3, max = 6] = c.players;
@@ -41,7 +49,7 @@ export function rulebook(rs: Ruleset): string {
       <p>三件事最要紧：</p>
       <ul><li><b>一牌两用。</b>同一张植物，可以种下，也可以弃掉来发动技能。</li><li><b>目标不同。</b>每座公园看重的属性不一样，对你没用的牌可能是别人急需的，所以要交易。</li><li><b>名额有限。</b>里程碑先到先得：早占拿能力，等久一点拿分，但可能被人抢走。</li></ul>`],
 
-    ['parts', '配件', `<ul><li>植物牌${total}张：${plants.length}种，每种${plants[0]!.copies}张</li><li>公园身份牌${parks.length}张</li><li>城市事件牌${events.length}张</li><li>里程碑板1块：六种属性各${slots}格</li><li>每人${ATTRIBUTES.length}枚本色标记，用来占里程碑</li><li>起始玩家标记1个，计分用纸笔</li></ul>
+    ['parts', '配件', `<ul><li>植物牌${total}张：${plants.length}种。${copiesText(plants)}</li><li>公园身份牌${parks.length}张</li><li>城市事件牌${events.length}张（以上三种共${total + parks.length + events.length}张）</li><li>里程碑板1块：六种属性各${slots}格</li><li>每人${ATTRIBUTES.length}枚本色标记，用来占里程碑</li><li>起始玩家标记1个，计分用纸笔</li></ul>
       <p>没有里程碑板时，在纸上画六行，写上属性名，占领时写下公园名和“分”或“能”即可。</p>`],
 
     ['card', '看懂一张植物牌', `<p>每张植物牌上有三样东西：名称、<b>两种属性</b>、<b>一种技能</b>。</p>
@@ -103,7 +111,7 @@ export function rulebook(rs: Ruleset): string {
       <p>森林有3个，栖息有2个。总分：植物5＋森林目标3＋栖息目标1＋里程碑3＋事件3＝<b>15分</b>。</p>`],
 
     ['faq', '细则与常见问题', `<dl>
-      <dt>苗圃和牌堆用完怎么办？</dt><dd>苗圃少于${c.nursery}张时立即补足。牌堆用完时，把弃牌堆洗匀作为新牌堆；两边都空就跳过这次抽牌或补牌。</dd>
+      <dt>苗圃和牌堆用完怎么办？</dt><dd>苗圃少于${c.nursery}张时立即补足。牌堆用完时，把弃牌堆洗匀作为新牌堆；仍然不够时，从起始玩家开始依次抽，抽不到的玩家跳过。</dd>
       <dt>手牌有上限吗？</dt><dd>没有。</dd>
       <dt>自己的回合过了，还能交易吗？</dt><dd>可以响应别人的喊价，但不能再喊价或与苗圃交换。</dd>
       <dt>喊价者可以多选几张吗？</dt><dd>不能，一次喊价最多成交一张。</dd>

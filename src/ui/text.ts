@@ -71,6 +71,7 @@ export function eventText(v: PlayerView, e: GameEvent): string | null {
     case 'call_failed': return `${n(e.player)}的喊价没有成交`;
     case 'trade_done': return `${n(e.player)}与${n(e.to)}成交：${c(e.give)}换${e.get ? c(e.get) : '一张没有公开的牌'}`;
     case 'drew': return e.card ? `你抽到${c(e.card)}` : null;
+    case 'draw_failed': return `牌堆和弃牌堆都空了，${n(e.player)}没有抽到牌`;
     case 'deck_reshuffled': return `牌堆用尽，弃牌堆${e.cards}张洗匀重用`;
     case 'exchanged': return `${n(e.player)}用${cs(e.give)}换走${e.with === 'nursery' ? '苗圃' : '弃牌堆'}的${cs(e.take)}`;
     case 'nursery_refreshed': return `${n(e.player)}弃掉苗圃的${cs(e.cards)}，重新翻开三张`;

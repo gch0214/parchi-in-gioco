@@ -133,11 +133,14 @@ function draw(s: GameState, ev: GameEvent[]): CardId | undefined {
   return s.deck.pop();
 }
 
-/** 返回实际抽到的张数。 */
+/** 返回实际抽到的张数；牌堆和弃牌堆都空时跳过。 */
 function drawToHand(s: GameState, player: PlayerId, n: number, ev: GameEvent[]): number {
   for (let i = 0; i < n; i++) {
     const card = draw(s, ev);
-    if (!card) return i;
+    if (!card) {
+      ev.push({ type: 'draw_failed', player });
+      return i;
+    }
     s.players[player]!.hand.push(card);
     ev.push({ type: 'drew', player, card, visibleTo: [player] });
   }

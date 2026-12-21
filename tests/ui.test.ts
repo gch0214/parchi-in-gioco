@@ -92,7 +92,7 @@ test('播报不泄露他人的牌，也没有漏写的内容', () => {
     const texts = s.messages.map((m) => m.text);
     expect(texts.filter((m) => /undefined|null|\[object/.test(m))).toEqual([]);
     for (const m of texts.filter((x) => x.includes('成交：') && !x.includes('你'))) expect(m).toMatch(/换一张没有公开的牌$/);
-    for (const m of texts.filter((x) => x.includes('抽到'))) expect(m).toMatch(/^你/);
+    for (const m of texts.filter((x) => x.includes('抽到') && !x.includes('没有抽到'))) expect(m).toMatch(/^你/);
     for (const m of texts.filter((x) => x.includes('扣下一张'))) expect(m).toMatch(/(横放扣下一张，准备种植|竖放扣下一张，准备用技能)$/);
   }
 }, 30_000);

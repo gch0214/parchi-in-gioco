@@ -18,7 +18,7 @@ const printArea = document.getElementById('print')!;
 const dlg = document.getElementById('dlg') as HTMLDialogElement;
 const SPEEDS = [['慢速', 1700], ['正常', 1000], ['快速', 130]] as const;
 const FAST = 2;
-const KEY = 'parchi:v4.6';
+const KEY = 'parchi:v4.7';
 
 interface Sheet { view: () => SheetView; sel?: Selection }
 
@@ -60,7 +60,7 @@ function renderStart(): void {
     `<label class="radio"><input type="radio" name="${name}" value="${value}" ${String(setup[name]) === value ? 'checked' : ''}><span>${label}</span></label>`;
   const fresh = !load('seen');
   app.innerHTML = `<div class="start">${SCENE}<div class="inner">
-    <h1>公园大作战</h1><p class="sub">Parchi in gioco! 经营一座米兰公园，五轮后公共价值最高者获胜。</p><p class="author">作者 Zimu</p>
+    <h1>公园大作战</h1><p class="sub">Parchi in gioco! 经营一座米兰公园，六轮后公共价值最高者获胜。</p><p class="author">作者 Zimu</p>
     ${load('game') ? '<button class="btn primary wide" data-act="resume">继续上一局</button>' : ''}
     <section class="lead${fresh ? ' fresh' : ''}"><div><h2>${fresh ? '第一次玩？先走一遍教程' : '新手教程'}</h2><p>边玩边学，约5分钟。随时可以退出。</p></div><button class="btn${fresh ? ' primary' : ''}" data-act="tutorial">${load('tut') ? '继续教程' : '新手教程'}</button></section>
     <form id="setup">

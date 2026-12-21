@@ -9,7 +9,7 @@ test('准备：开局秘密选一张种下，同时亮出，之后才翻苗圃�
   for (const n of [3, 4, 5, 6]) {
     let s = newGame({ playerCount: n, seed: n }).state;
     expect(new Set(s.players.map((p) => p.park)).size).toBe(n);
-    expect(allCards(s)).toHaveLength(54);
+    expect(allCards(s)).toHaveLength(57);
     for (let i = 0; i < n; i++) {
       expect(waitingFor(s)).toEqual([i]);
       expect(s.nursery).toEqual([]);
@@ -22,8 +22,8 @@ test('准备：开局秘密选一张种下，同时亮出，之后才翻苗圃�
     }
     expect(s.players.every((p) => p.planted.length === 1 && p.hand.length === 3)).toBe(true); // 剩2张，全员各抽1张
     expect(s.nursery).toHaveLength(3);
-    expect(s.eventDeck).toHaveLength(4);
-    expect([s.round, s.phase, allCards(s).length]).toEqual([1, 'trade', 54]);
+    expect(s.eventDeck).toHaveLength(5);
+    expect([s.round, s.phase, allCards(s).length]).toEqual([1, 'trade', 57]);
     expect(waitingFor(s)).toEqual([s.startPlayer]);
   }
   expect(() => newGame({ playerCount: 2, seed: 1 })).toThrow();
@@ -35,7 +35,7 @@ test('固定牌序：发牌、苗圃、事件和起始玩家都按指定', () =>
   const s = newGame({ playerCount: 3, seed: 1, stacked: { deck, events: ['siccita', 'topi'], startPlayer: 2 } }).state;
   expect(s.players.map((p) => p.hand.slice(0, 2))).toEqual([['farnia#1', 'farnia#2'], ['olmo#1', 'olmo#2'], ['cedro#1', 'cedro#2']]);
   expect(s.eventDeck.toReversed().slice(0, 2)).toEqual(['siccita', 'topi']);
-  expect([s.startPlayer, allCards(s).length, s.eventDeck.length]).toEqual([2, 54, 5]);
+  expect([s.startPlayer, allCards(s).length, s.eventDeck.length]).toEqual([2, 57, 6]);
   expect(() => newGame({ playerCount: 3, seed: 1, stacked: { deck: ['x'] } })).toThrow('固定牌序');
 });
 
@@ -181,7 +181,7 @@ test('育苗：取苗圃牌种下，立即补牌，技能牌进弃牌堆', () =>
   expect(state.players[0]!.planted).toEqual(['salice#1']);
   expect(state.discard).toEqual(['farnia#1']);
   expect(state.nursery).toEqual(['cedro#1', 'acero#1', 'ontano#1']);
-  expect(allCards(state)).toHaveLength(54);
+  expect(allCards(state)).toHaveLength(57);
 });
 
 test('再生：从弃牌堆种下，不能选自己这张；没有目标时作废弃掉', () => {

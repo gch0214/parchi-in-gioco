@@ -34,7 +34,7 @@ test.each([3, 4, 5, 6])('%i人：250局随机对局，牌数守恒、技能一�
       }
     });
     for (const n of abilityUses.values()) expect(n).toBe(1);
-    expect([end.round, end.pastEvents.length]).toEqual([5, 5]);
+    expect([end.round, end.pastEvents.length]).toEqual([6, 6]);
     for (const { action } of end.log) seen.add(action.type === 'ability' && action.ability === 'exchange' ? 'ability_exchange' : action.type === 'ability' ? `ability_${action.ability}` : kind(action));
   }
 }, 60_000);

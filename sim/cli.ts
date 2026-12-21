@@ -138,6 +138,14 @@ function print(r: SimReport, title: string): void {
     console.log(`| 人均占领 | ${rounds.map((i) => ((at(i, 'ability') + at(i, 'points')) / seats).toFixed(2)).join(' | ')} |`);
   }
 
+  console.log('\n开局手牌随机，拿到者与同局平均之差就是这张牌的价值（±为标准误的估计）。打出率：扣牌时手里有它，当轮就扣下的比例。\n');
+  console.log('| 植物 | 得分 | 胜率（百分点） | 0个目标属性 | 1个 | 2个 | 打出率 | 其中用作技能 |\n|---|---|---|---|---|---|---|---|');
+  const signed = (x: number): string => (x > 0 ? '+' : '') + x.toFixed(2);
+  for (const [id, k] of Object.entries(r.cards).sort(([, a], [, b]) => b.score / b.dealt - a.score / a.dealt)) {
+    const used = k.planted + k.skill;
+    console.log(`| ${rs.plants[id]!.zh} | ${signed(k.score / k.dealt)} ±${(4 / Math.sqrt(k.dealt)).toFixed(2)} | ${signed((100 * k.wins) / k.dealt)} | ${k.fit.map((f) => (f.dealt ? signed(f.score / f.dealt) : '—')).join(' | ')} | ${pct(used / k.held)} | ${pct(k.skill / used)} |`);
+  }
+
   const names: Record<SkillId, string> = { protezione: '庇护', propagazione: '育苗', trapianto: '移栽', rigenerazione: '再生', scambio: '资源调配' };
   const claimed = ATTRIBUTES.reduce((n, a) => n + sum(r.milestones[a].points).n + sum(r.milestones[a].ability).n, 0);
   const points = ATTRIBUTES.reduce((n, a) => n + sum(r.milestones[a].points).n, 0);
@@ -146,6 +154,11 @@ function print(r: SimReport, title: string): void {
   console.log(`- 每局技能次数：${(Object.keys(names) as SkillId[]).map((k) => `${names[k]} ${(r.skills[k] / r.games).toFixed(2)}`).join('，')}`);
   console.log(`- 每局抵消：移栽 ${(r.blocked.trapianto / r.games).toFixed(2)}，事件 ${(r.blocked.event / r.games).toFixed(2)}`);
   console.log(`- 每局交易：喊价 ${(r.calls / r.games).toFixed(1)}，成交 ${(r.tradesDone / r.games).toFixed(1)}`);
+  const dry = r.noDraw.round.reduce((a, b) => a + b);
+  const per = (n: number): string => (n / r.games).toFixed(2);
+  console.log(`- 牌堆：每局重洗 ${per(r.reshuffled)} 次`);
+  console.log(`- 每轮开始时抽不到牌：每局 ${per(dry)} 人次，${pct(r.noDraw.games / r.games)}的对局发生过抽不到牌；另有技能和能力的抽牌落空 ${per(r.noDraw.other)} 次`);
+  if (dry > 0) console.log(`  - 按轮次：${r.noDraw.round.slice(1).map((n, i) => `第${i + 1}轮 ${per(n)}`).join('，')}\n  - 按本轮座次（从起始玩家起）：${r.noDraw.seat.map(per).join(' / ')}`);
   console.log(`- 首轮座次胜率：${r.seatWins.map((w) => pct(w / r.games)).join(' / ')}`);
   console.log(`- 人均种植 ${(r.planted / seats).toFixed(1)} 张，剩余手牌 ${(r.hand / seats).toFixed(1)} 张`);
 }

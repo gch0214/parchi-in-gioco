@@ -5,7 +5,7 @@
 3–6人卡牌桌游的网页版（1名真人对2–5名电脑）与平衡模拟工具。规则版本 v0.4。
 
 - 规则书（线下也用这一份）：[docs/规则书.pdf](docs/规则书.pdf)，网页首页也可打开和打印
-- 开发说明：[docs/spec.md](docs/spec.md)，v0.4 的五份补充：[docs/spec-v0.4.md](docs/spec-v0.4.md)（冲突时以补充为准）
+- 开发说明：[docs/spec.md](docs/spec.md)，v0.4 的七份补充：[docs/spec-v0.4.md](docs/spec-v0.4.md)（冲突时以补充为准）
 - 说明没写清、暂按最简单做法处理的规则：[docs/open-questions.md](docs/open-questions.md)
 - 模拟结果和调整建议：[docs/balance-log.md](docs/balance-log.md)
 

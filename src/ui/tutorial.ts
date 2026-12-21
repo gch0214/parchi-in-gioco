@@ -89,7 +89,7 @@ export const SCRIPT: readonly Beat[] = [
   ...advance,
   { kind: 'say', step: 11, title: '比较数量', focus: '.own .score', text: '你和 Sempione 都有1个遮荫，但栖息能力让你多算1个，所以你单独得2分。如果并列最多，并列的人都得2分。' },
   ...advance,
-  { kind: 'say', step: 12, title: '计分', focus: '.sheet', text: '正式游戏共五轮，剩余手牌每2张得1分。教程只玩两轮，来看看你的得分。' },
+  { kind: 'say', step: 12, title: '计分', focus: '.sheet', text: '正式游戏共六轮，剩余手牌每2张得1分。教程只玩两轮，来看看你的得分。' },
 ];
 
 /** 按剧本推进的一局。index 指向当前这一拍；重放前面的动作即可恢复进度。 */

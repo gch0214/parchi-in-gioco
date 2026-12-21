@@ -7,11 +7,13 @@ const v4 = readFileSync('docs/spec-v0.4.md', 'utf8');
 const data = (name: string) => JSON.parse(readFileSync(`data/${name}.json`, 'utf8'));
 const inSpec = (name: string) => JSON.parse(new RegExp(`### ${name}\\.json[\\s\\S]*?\`\`\`json\\n([\\s\\S]*?)\`\`\``).exec(spec)![1]!);
 
-test('植物、事件与 v0.3 第8节一致；配置按 v0.4（三）改动', () => {
-  for (const name of ['plants', 'events']) expect(data(name)).toEqual(inSpec(name));
+test('植物、事件与 v0.3 第8节一致，三种植物按 v0.4（八）加到4张；配置按 v0.4（三）（七）改动', () => {
+  expect(data('events')).toEqual(inSpec('events'));
+  const four = ['farnia', 'salice', 'ginkgo'];
+  expect(data('plants')).toEqual(inSpec('plants').map((p: { id: string }) => (four.includes(p.id) ? { ...p, copies: 4 } : p)));
   const { milestone_threshold: _, milestone_points: __, ...rest } = inSpec('config');
   const patch = JSON.parse(`{${/```json\n("milestone_slots"[\s\S]*?)```/.exec(v4)![1]}}`);
-  expect(data('config')).toEqual({ ...rest, ...patch });
+  expect(data('config')).toEqual({ ...rest, ...patch, rounds: 6 }); // 说明（七）
 });
 
 test('公园与 v0.3 一致，专属技能和时机与 v0.4（二）的表一致', () => {
@@ -24,12 +26,14 @@ test('公园与 v0.3 一致，专属技能和时机与 v0.4（二）的表一致
   }
 });
 
-test('54张植物，每张恰有两种属性，六种属性各在6种植物上；公园和里程碑参数齐全', () => {
+test('57张植物，每张恰有两种属性，六种属性各在6种植物上；公园和里程碑参数齐全', () => {
   const rs = createRuleset();
-  expect(Object.keys(rs.cards)).toHaveLength(54);
+  expect(Object.keys(rs.cards)).toHaveLength(57);
   const plants = Object.values(rs.plants);
   for (const p of plants) expect(new Set(p.attributes).size).toBe(2);
   for (const a of ATTRIBUTES) expect(plants.filter((p) => p.attributes.includes(a))).toHaveLength(6);
+  for (const a of ATTRIBUTES) expect(Object.values(rs.cards).filter((p) => p.attributes.includes(a))).toHaveLength(19);
+  expect(Object.keys(rs.cards).length + Object.keys(rs.parks).length + Object.keys(rs.events).length).toBe(75);
   expect(Object.keys(rs.abilities.parks).sort()).toEqual(Object.keys(rs.parks).sort());
   expect(Object.keys(rs.abilities.milestones).sort()).toEqual([...ATTRIBUTES].sort());
   expect(Object.keys(rs.events)).toHaveLength(10);
@@ -40,7 +44,7 @@ test('配置可覆盖且不影响原数据；拼错的配置项报错', () => {
     config: { milestone_points: 4 }, abilities: { parks: { nord: null } },
     eventEffects: { temporale: { type: 'storm', discard: 1, or_lose_planted: 1 } },
   });
-  expect([rs.config.milestone_points, rs.config.rounds, rs.abilities.parks.nord]).toEqual([4, 5, null]);
+  expect([rs.config.milestone_points, rs.config.rounds, rs.abilities.parks.nord]).toEqual([4, 6, null]);
   expect(createRuleset().config.milestone_points).toBe(3);
   expect(() => createRuleset({ config: { milestone_point: 3 } as never })).toThrow('未知配置项');
 });

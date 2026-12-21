@@ -250,8 +250,8 @@ dialog{width:min(640px,calc(100vw - 32px));border-radius:14px;margin:auto}dialog
 @media print{
 @page{size:A4;margin:14mm}
 body{background:#fff;font-size:10.500pt}#app,dialog,#toasts{display:none!important}#print{display:block}
-.toc{display:none}.book section{break-inside:auto}.book h3,.book h4{break-after:avoid}.book tr,.book li,.book dt{break-inside:avoid}
+.toc{display:none}.book section{break-inside:auto}.book h3,.book h4{break-after:avoid}.book tr,.book li,.book dt{break-inside:avoid}.book dt{break-after:avoid}.book dd{break-inside:avoid}
 .book,.chip,.back,.book>header{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-.book section>h3{font-size:15pt;margin-top:16pt}.book h4{font-size:12pt}.book table{font-size:10pt}td,th{padding:4px 6px}
+.book section>h3{font-size:15pt;margin-top:16pt}.book h4{font-size:12pt}.book table{font-size:10pt}td,th{padding:4px 6px}.book section:has(table) td,.book section:has(table) th{padding-block:3px}
 #print .scroll{overflow:visible}
 }

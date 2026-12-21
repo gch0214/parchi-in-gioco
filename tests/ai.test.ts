@@ -14,7 +14,7 @@ test('各档电脑玩家都能打完3–6人局，且同种子结果相同', () 
     expect(a.phase).toBe('over');
     expect(playGame(o)).toEqual(a);
   }
-});
+}, 30_000);
 
 test('电脑玩家的选择不受隐藏信息影响：手牌、牌堆、事件堆、别人扣下的牌面', () => {
   const base = { hands: [['farnia', 'cedro', 'robinia'], ['olmo', 'acero', 'tiglio']], planted: [['olmo'], ['farnia'], []], nursery: ['salice', 'tiglio', 'carpino'] };
@@ -36,10 +36,10 @@ test('电脑玩家的选择不受隐藏信息影响：手牌、牌堆、事件�
 });
 
 test('电脑玩家扣下完成目标的牌，并用庇护保住要紧的植物', () => {
-  const s = setup({ parks: ['cave', 'sempione', 'portello'], phase: 'commit', round: 5, event: 'lavori_pubblici', hands: [['farnia', 'platano']], planted: [['olmo', 'farnia'], [], []] });
+  const s = setup({ parks: ['cave', 'sempione', 'portello'], phase: 'commit', round: 6, event: 'lavori_pubblici', hands: [['farnia', 'platano']], planted: [['olmo', 'farnia'], [], []] });
   expect(pick(s)).toEqual({ type: 'place', card: 'farnia#1', use: 'plant' });
 
-  const t = setup({ parks: ['portello', 'nord', 'cave'], round: 5, hands: [['robinia'], ['platano']], planted: [['cedro'], ['farnia', 'olmo', 'farnia'], []] });
+  const t = setup({ parks: ['portello', 'nord', 'cave'], round: 6, hands: [['robinia'], ['platano']], planted: [['cedro'], ['farnia', 'olmo', 'farnia'], []] });
   const asked = play(reveal(t, { 0: ['robinia#1:skill'] }).state, [0, { type: 'skill', skill: 'trapianto', own: 'cedro#1', target: 1, theirs: 'olmo#1' }]).state;
   expect(pick(asked, 1)).toEqual({ type: 'respond', with: 'protezione', card: 'platano#1' });
 });
@@ -48,14 +48,14 @@ test('里程碑的选择随局面变化：前期拿能力，够3个或到后期�
   const at = (round: number, planted: string[], event = 'topi'): Action =>
     pick(reveal(setup({ parks: ['cave', 'sempione', 'stella', 'portello'], round, event, hands: [['tiglio', 'robinia']], planted: [planted, [], [], []] }), {}).state);
   expect(at(1, ['farnia', 'olmo'], 'fashion_week')).toMatchObject({ choice: 'ability' });
-  expect(at(5, ['farnia', 'tiglio', 'robinia'])).toMatchObject({ attribute: 'habitat', choice: 'points' });
+  expect(at(6, ['farnia', 'tiglio', 'robinia'])).toMatchObject({ attribute: 'habitat', choice: 'points' });
   const seen = new Set<string>();
-  for (const round of [1, 2, 3, 4, 5]) for (const p of [['farnia', 'frassino'], ['salice', 'cedro'], ['betulla', 'ginkgo'], ['farnia', 'olmo']]) seen.add(at(round, p).type);
+  for (const round of [1, 2, 3, 4, 5, 6]) for (const p of [['farnia', 'frassino'], ['salice', 'cedro'], ['betulla', 'ginkgo'], ['farnia', 'olmo']]) seen.add(at(round, p).type);
   expect([...seen].sort()).toEqual(['milestone', 'milestone_pass']);
 });
 
 test('“轻松”偶尔选次优，“普通”始终选最好的', () => {
-  const s = setup({ parks: ['cave', 'sempione', 'portello'], phase: 'commit', round: 5, event: 'lavori_pubblici', hands: [['farnia', 'platano', 'cedro']], planted: [['olmo', 'farnia'], [], []] });
+  const s = setup({ parks: ['cave', 'sempione', 'portello'], phase: 'commit', round: 6, event: 'lavori_pubblici', hands: [['farnia', 'platano', 'cedro']], planted: [['olmo', 'farnia'], [], []] });
   const picks = (style: Style) => Array.from({ length: 60 }, (_, i) => JSON.stringify(pick(s, 0, style, i * 7919)));
   expect(new Set(picks('full')).size).toBe(1);
   const slips = picks('easy').filter((x) => x !== picks('full')[0]).length;
@@ -64,22 +64,22 @@ test('“轻松”偶尔选次优，“普通”始终选最好的', () => {
 });
 
 test('电脑用没用的牌喊价换目标属性；划算才响应，不帮领先者', () => {
-  const s = setup({ parks: ['cave', 'forlanini', 'stella'], round: 5, event: 'topi', hands: [['ginkgo', 'cedro'], ['salice', 'ontano', 'farnia'], ['olmo', 'tiglio']], planted: [['farnia', 'ontano'], ['frassino'], ['betulla']] });
+  const s = setup({ parks: ['cave', 'forlanini', 'stella'], round: 6, event: 'topi', hands: [['ginkgo', 'cedro'], ['salice', 'ontano', 'farnia'], ['olmo', 'tiglio']], planted: [['farnia', 'ontano'], ['frassino'], ['betulla']] });
   const a = pick(s);
   expect(a.type).toBe('call');
   expect(['acqua', 'habitat']).toContain(a.type === 'call' && a.want);
 
   // Cave 拿没用的银杏换自己的目标牌：响应；反过来：不响应
-  const t = setup({ parks: ['stella', 'cave', 'nord'], round: 5, event: 'topi', hands: [['taxodio', 'cedro'], ['ginkgo'], []], planted: [['betulla'], ['farnia', 'ontano'], []] });
+  const t = setup({ parks: ['stella', 'cave', 'nord'], round: 6, event: 'topi', hands: [['taxodio', 'cedro'], ['ginkgo'], []], planted: [['betulla'], ['farnia', 'ontano'], []] });
   const good = play(t, [0, { type: 'call', give: 'taxodio#1', want: 'pioniere' }]).state;
   expect(pick(good, 1)).toEqual({ type: 'call_answer', give: 'ginkgo#1' });
-  const u = setup({ parks: ['stella', 'cave', 'nord'], round: 5, event: 'topi', hands: [['cedro'], ['taxodio'], []], planted: [['betulla'], ['farnia', 'ontano'], []] });
+  const u = setup({ parks: ['stella', 'cave', 'nord'], round: 6, event: 'topi', hands: [['cedro'], ['taxodio'], []], planted: [['betulla'], ['farnia', 'ontano'], []] });
   const bad = play(u, [0, { type: 'call', give: 'cedro#1', want: 'acqua' }]).state;
   expect(pick(bad, 1)).toEqual({ type: 'call_answer', give: null });
 
   // 两份同样的响应，选不领先的那位
   for (const leader of [1, 2]) {
-    const v = setup({ parks: ['cave', 'boscoincitta', 'nord'], round: 5, event: 'topi', hands: [['frassino'], ['tiglio'], ['tiglio']], planted: [['olmo'], ['salice', 'acero'], ['salice', 'acero']] });
+    const v = setup({ parks: ['cave', 'boscoincitta', 'nord'], round: 6, event: 'topi', hands: [['frassino'], ['tiglio'], ['tiglio']], planted: [['olmo'], ['salice', 'acero'], ['salice', 'acero']] });
     v.players[leader]!.eventPoints = 6;
     const both = play(v, [0, { type: 'call', give: 'frassino#1', want: 'habitat' }], [1, { type: 'call_answer', give: 'tiglio#1' }], [2, { type: 'call_answer', give: 'tiglio#2' }]).state;
     expect(pick(both)).toEqual({ type: 'call_choose', player: 3 - leader });

@@ -260,6 +260,7 @@ export type EventBody =
   | { type: 'event_revealed'; round: number; event: EventId }
   | { type: 'drew'; player: PlayerId; card?: CardId }
   | { type: 'deck_reshuffled'; cards: number }
+  | { type: 'draw_failed'; player: PlayerId }
   | { type: 'called'; player: PlayerId; give: CardId; want: Attribute }
   | { type: 'call_failed'; player: PlayerId }
   /** 只有双方知道 get。 */
