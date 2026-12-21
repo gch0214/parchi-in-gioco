@@ -10,6 +10,8 @@ export interface SimOptions {
   games: number;
   seed: string;
   style: Style;
+  /** 各座位分别用哪种电脑；不写则都用 style。 */
+  styles?: readonly Style[];
   /**
    * 测量能力的价值：里程碑阶段随机占一个并拿能力，其中一半的能力不起作用、也不给分。
    * 两组占名额的情况相同，得分之差就是能力本身的价值。
@@ -99,14 +101,14 @@ export function playGame(o: Omit<SimOptions, 'games'>, onEvents?: (e: GameEvent[
       onEvents?.(r.events.map((e) => (e.type === 'milestone' && dud ? { ...e, choice: 'points' } : e)), s);
       continue;
     }
-    const r = applyAction(s, actor, actor === SYSTEM ? { type: 'advance' } : chooseAction(viewFor(s, actor), legal, o.style, rng));
+    const r = applyAction(s, actor, actor === SYSTEM ? { type: 'advance' } : chooseAction(viewFor(s, actor), legal, o.styles?.[actor] ?? o.style, rng));
     s = r.state;
     onEvents?.(r.events, s);
   }
 }
 
 /** 指定公园坐在 seat，其余随机。 */
-function seatPark(rs: Ruleset, park: ParkId, seat: number, players: number, seed: string): ParkId[] {
+export function seatPark(rs: Ruleset, park: ParkId, seat: number, players: number, seed: string): ParkId[] {
   const rest = shuffled({ rng: seedToState(`parks:${seed}`) }, Object.keys(rs.parks).filter((p) => p !== park)).slice(0, players - 1);
   return rest.toSpliced(seat, 0, park);
 }

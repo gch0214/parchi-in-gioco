@@ -46,6 +46,10 @@ export interface Context {
   callGains: Map<CardId, Map<CardId, number>>;
   /** 没露面的牌里，庇护所占的比例。 */
   shieldShare?: number;
+  /** 各位玩家眼前的总分，和谁领先于自己。 */
+  totals?: number[];
+  /** 某张牌对某位玩家的吸引力，键为“座位|牌”。 */
+  appeals: Map<string, number>;
 }
 
 interface Tables {
@@ -138,6 +142,7 @@ export function makeContext(view: PlayerView, weights: Weights = BALANCED): Cont
     bonus: ability?.type === 'event_bonus' && !players[me]!.abilityUsed ? ability.points : 0,
     tables: new Map(),
     callGains: new Map(),
+    appeals: new Map(),
   };
 }
 

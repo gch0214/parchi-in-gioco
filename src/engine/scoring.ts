@@ -31,11 +31,16 @@ export function countSpecies(rs: Ruleset, planted: readonly CardId[]): number {
   return new Set(planted.map((c) => rs.cards[c]!.id)).size;
 }
 
+/** 各档目标分，按数量从高到低。电脑玩家查得很多，按配置缓存。 */
+const TIERS = new WeakMap<object, [number, number][]>();
+
+/** 取达到的最高一档。 */
 export function goalPoints(rs: Ruleset, count: number): number {
-  let min = 0;
-  let points = 0;
-  for (const [k, v] of Object.entries(rs.config.goal_points)) if (count >= Number(k) && Number(k) > min) [min, points] = [Number(k), v];
-  return points;
+  const table = rs.config.goal_points;
+  let tiers = TIERS.get(table);
+  if (!tiers) TIERS.set(table, (tiers = Object.entries(table).map(([k, v]): [number, number] => [Number(k), v]).sort((a, b) => b[0] - a[0])));
+  for (const [need, points] of tiers) if (count >= need) return points;
+  return 0;
 }
 
 export function scoreOf(rs: Ruleset, p: Scorable, handCount: number): Score {

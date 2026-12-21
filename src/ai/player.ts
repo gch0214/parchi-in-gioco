@@ -248,8 +248,14 @@ function finish(ctx: Context, planted: readonly CardId[], hand: readonly CardId[
 
 /** 从公开信息看，某张牌对某位玩家的吸引力。 */
 function appeal(ctx: Context, player: number, card: CardId): number {
-  const o = ctx.view.players[player]!;
-  return plantedValue(ctx, o.park, [...o.planted, card], false) - plantedValue(ctx, o.park, o.planted, false);
+  const key = `${player}|${card}`;
+  let v = ctx.appeals.get(key);
+  if (v === undefined) {
+    const o = ctx.view.players[player]!;
+    v = plantedValue(ctx, o.park, [...o.planted, card], false) - plantedValue(ctx, o.park, o.planted, false);
+    ctx.appeals.set(key, v);
+  }
+  return v;
 }
 
 /** 每种植物各一张，代表未知的牌。 */
@@ -271,8 +277,8 @@ function swing(ctx: Context, player: PlayerId, lose: CardId, get: CardId): numbe
 /** 成交让对方得利的代价。对方分数领先于自己时看得更重。 */
 function favour(ctx: Context, player: PlayerId, gain: number): number {
   const { ruleset: rs, players, me } = ctx.view;
-  const total = (i: PlayerId): number => scoreOf(rs, players[i]!, players[i]!.handCount).total;
-  const leads = total(player) > total(me) && players.every((_, i) => total(i) <= total(player));
+  const totals = (ctx.totals ??= players.map((p) => scoreOf(rs, p, p.handCount).total));
+  const leads = totals[player]! > totals[me]! && totals.every((x) => x <= totals[player]!);
   return Math.max(0, gain) * (leads ? 0.5 : 0.5 / (players.length - 1));
 }
 
