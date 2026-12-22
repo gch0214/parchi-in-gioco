@@ -1,4 +1,4 @@
-import type { Attribute, CardId, GameState, ParkId, PlayerId, Ruleset } from './types.ts';
+import type { Attribute, CardId, GameState, MilestoneChoice, ParkId, PlayerId, Ruleset } from './types.ts';
 
 /** 计分只需要公开信息（手牌张数也是公开的）。 */
 export interface Scorable {
@@ -6,6 +6,7 @@ export interface Scorable {
   planted: readonly CardId[];
   eventPoints: number;
   milestonePoints: number;
+  milestones?: Partial<Record<Attribute, MilestoneChoice>>;
 }
 
 export interface Score {
@@ -50,9 +51,15 @@ export function scoreOf(rs: Ruleset, p: Scorable, handCount: number): Score {
     const count = countAttribute(rs, p.planted, attribute);
     return { attribute, count, points: goalPoints(rs, count) };
   });
+  // 有“终局加分”的能力，此刻生效就计入
+  let milestones = p.milestonePoints;
+  for (const [a, choice] of Object.entries(p.milestones ?? {}) as [Attribute, MilestoneChoice][]) {
+    const extra = rs.abilities.milestones[a].finalPoints ?? 0;
+    if (extra > 0 && choice === 'ability' && countAttribute(rs, p.planted, a) >= rs.config.milestone_ability_threshold) milestones += extra;
+  }
   const hand = cards > 0 ? Math.floor(handCount / cards) : 0;
-  const total = planted + goals.reduce((a, g) => a + g.points, 0) + p.milestonePoints + p.eventPoints + hand;
-  return { planted, goals, milestones: p.milestonePoints, events: p.eventPoints, hand, total };
+  const total = planted + goals.reduce((a, g) => a + g.points, 0) + milestones + p.eventPoints + hand;
+  return { planted, goals, milestones, events: p.eventPoints, hand, total };
 }
 
 /** 达到最高一档目标所需的数量。 */

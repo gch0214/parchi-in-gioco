@@ -16,6 +16,8 @@ export interface RulesetOverrides {
   eventEffects?: Record<EventId, EventEffect>;
   /** 植物 → 改用的技能。 */
   plantSkills?: Record<PlantId, SkillId>;
+  /** 植物 → 增加几张。 */
+  extraCopies?: Record<PlantId, number>;
 }
 
 type DeepPartial<T> = T extends readonly unknown[] ? T : T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
@@ -41,11 +43,11 @@ export function createRuleset(overrides: RulesetOverrides = {}): Ruleset {
   const plants: Record<PlantId, Plant> = {};
   const cards: Record<CardId, Plant> = {};
   for (const raw of plantsJson as Plant[]) {
-    const plant: Plant = { ...raw, skill: overrides.plantSkills?.[raw.id] ?? raw.skill };
+    const plant: Plant = { ...raw, skill: overrides.plantSkills?.[raw.id] ?? raw.skill, copies: raw.copies + (overrides.extraCopies?.[raw.id] ?? 0) };
     plants[plant.id] = plant;
     for (let i = 1; i <= plant.copies; i++) cards[`${plant.id}#${i}`] = plant;
   }
-  for (const id of Object.keys(overrides.plantSkills ?? {})) if (!plants[id]) throw new Error(`未知植物：${id}`);
+  for (const id of Object.keys({ ...overrides.plantSkills, ...overrides.extraCopies })) if (!plants[id]) throw new Error(`未知植物：${id}`);
   const parks: Record<ParkId, Park> = {};
   for (const p of parksJson as Park[]) parks[p.id] = p;
 

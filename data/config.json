@@ -25,5 +25,6 @@
   "milestone_ability_threshold": 2,
   "milestone_points_threshold": 3,
   "milestone_points": 3,
+  "milestone_points_own_goals": true,
   "hand_cards_per_point": 2
 }

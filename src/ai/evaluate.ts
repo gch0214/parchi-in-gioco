@@ -1,7 +1,7 @@
 // 局面估值：只用某位玩家的 PlayerView（公开信息＋自己的手牌）。单位大致等于终局积分。
 import { stormCosts } from '../engine/legal.ts';
 import shipped from './tuning.json' with { type: 'json' };
-import { activePerk, ATTRIBUTES, goalPoints, slotsLeft, type Attribute, type CardId, type EventEffect, type PlayerView } from '../engine/index.ts';
+import { activePerk, ATTRIBUTES, goalPoints, pointsAllowed, slotsLeft, type Attribute, type CardId, type EventEffect, type PlayerView } from '../engine/index.ts';
 
 /** 属性 → 占领后剩余 0、1、2… 轮时，能力值多少分。 */
 export type Tuning = Record<Attribute, number[]>;
@@ -231,7 +231,8 @@ function attributeValue(ctx: Context, park: string, i: number, n: number, plus: 
 function myPlus(ctx: Context, habitat: number): number {
   const { ruleset: rs, players, me } = ctx.view;
   const rule = rs.abilities.milestones.habitat;
-  return rule.type === 'event_count' && players[me]!.milestones.habitat === 'ability' && habitat >= rs.config.milestone_ability_threshold ? rule.plus : 0;
+  return rule.type === 'event_count' && players[me]!.milestones.habitat === 'ability' && habitat >= rs.config.milestone_ability_threshold
+    && (rule.uses === 0 || (players[me]!.perkUses.habitat ?? 0) < rule.uses) ? rule.plus : 0;
 }
 
 /** 暴风雨里少付一份代价，大约省下多少。 */
@@ -246,7 +247,9 @@ export function abilityValue(ctx: Context, a: Attribute, waited = 0): number {
   const rounds = ctx.turnsAfter - waited;
   if (rounds < 0) return 0;
   let later = Math.max(0, t[Math.min(rounds, t.length - 1)]! - t[0]!);
-  if (rule.type === 'draw_after_skill' && rule.uses > 0) later *= Math.max(0, 1 - view.players[view.me]!.skillDraws / rule.uses);
+  const used = view.players[view.me]!.perkUses[a] ?? 0;
+  const limit = 'uses' in rule ? rule.uses : rule.type === 'trades' ? rule.maxPoints : 0;
+  if (limit > 0) later *= Math.max(0, 1 - used / limit);
   if (rule.type === 'shelter' && rule.stormDiscount > 0) {
     // 估值按“还不知道有没有暴风雨”测得；已经过去或已经知道时，按实际的可能修正
     const p = ctx.events.reduce((v, e) => v + (!e.now && e.effect.type === 'storm' ? e.p : 0), 0);
@@ -254,7 +257,8 @@ export function abilityValue(ctx: Context, a: Attribute, waited = 0): number {
   }
   const now = ctx.events.find((e) => e.now)?.effect;
   if (waited > 0 || !now || !ctx.canClaimNow) return later + t[0]!;
-  if (a === 'habitat' && (now.type === 'most' || now.type === 'most_attribute_types')) {
+  later += rule.finalPoints ?? 0; // 已含在 t[0] 里
+  if (a === 'habitat' && (limit === 0 || used < limit) && (now.type === 'most' || now.type === 'most_attribute_types')) {
     const c = counts(view, view.players[view.me]!.planted);
     const [actual, rival] = now.type === 'most' ? [c[INDEX[now.attribute]]!, ctx.rivalMax[INDEX[now.attribute]]!] : [c.filter((x) => x > 0).length, ctx.rivalTypes];
     return later + (now.points + ctx.bonus) * (chanceMost(ctx, actual, 1, rival, true) - chanceMost(ctx, actual, 0, rival, true));
@@ -270,7 +274,7 @@ export function waitValue(ctx: Context, a: Attribute, n: number, crowd: number):
   const { round } = ctx.view;
   const { plan } = ctx.weights;
   const ability = planAllows(plan, round + 1, c.rounds, 'ability') ? abilityValue(ctx, a, 1) : 0;
-  const points = planAllows(plan, c.rounds, c.rounds, 'points') ? c.milestone_points : 0;
+  const points = planAllows(plan, c.rounds, c.rounds, 'points') && pointsAllowed(ctx.view.ruleset, ctx.view.players[ctx.view.me]!.park, a) ? c.milestone_points : 0;
   const held = ctx.view.hand.some((x) => cards[x]!.attributes.includes(a));
   // 还差几个才能拿分：差得越多，越难等到
   const missing = c.milestone_points_threshold - n;
@@ -292,11 +296,12 @@ function milestoneValue(ctx: Context, park: string, a: Attribute, n: number, for
   const near = n >= need ? 1 : n === 0 || ctx.turnsAfter < need - n ? 0 : 0.35;
   if (chosen === 'ability') return near * (forMe ? abilityValue(ctx, a) : 0.8);
   if (slotsLeft(rs, players, a) < 1 || near === 0) return 0;
-  if (!forMe) return near * (n >= c.milestone_points_threshold ? c.milestone_points / 2 : 0.6);
+  const allowed = pointsAllowed(rs, park, a);
+  if (!forMe) return near * (allowed && n >= c.milestone_points_threshold ? c.milestone_points / 2 : 0.6);
   const claim = ctx.canClaimNow && n >= need
     ? ctx.slotNow[INDEX[a]]! * Math.max(
       planAllows(ctx.weights.plan, ctx.view.round, c.rounds, 'ability') ? abilityValue(ctx, a) : 0,
-      n >= c.milestone_points_threshold && planAllows(ctx.weights.plan, ctx.view.round, c.rounds, 'points') ? c.milestone_points : 0) : 0;
+      allowed && n >= c.milestone_points_threshold && planAllows(ctx.weights.plan, ctx.view.round, c.rounds, 'points') ? c.milestone_points : 0) : 0;
   // 每轮只能占一个，因此各属性的价值不能全额相加
   return 0.7 * near * Math.max(claim, waitValue(ctx, a, n, 1));
 }

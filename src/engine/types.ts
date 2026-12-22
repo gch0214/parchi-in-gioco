@@ -54,19 +54,21 @@ export type AbilityRule =
   | { type: 'order_events'; cards: number }
   | { type: 'exchange'; maxCards: number };
 
-/** 里程碑选择“拿能力”后得到的长期能力。 */
-export type MilestoneRule = { zh: string; text: string } & (
-  | { type: 'draw_discard'; cards: number }
+/** 里程碑选择“拿能力”后得到的长期能力。finalPoints：终局时能力仍然生效，另加几分。 */
+export type MilestoneRule = { zh: string; text: string; finalPoints?: number } & (
+  /** last：等所有人都抽完牌，才轮到多抽的。 */
+  | { type: 'draw_discard'; cards: number; last: boolean }
   | { type: 'nursery_exchange'; cards: number }
   /** 本轮横放种下的牌，亮牌后可有一张与苗圃互换。 */
   | { type: 'swap_planted' }
   /** stormDiscount：暴风雨少付几份代价。 */
   | { type: 'shelter'; stormDiscount: number }
-  /** points：每轮第一次成交得几分。 */
-  | { type: 'trades'; trades: number; points: number }
+  /** points：每轮第一次成交得几分；maxPoints：每局最多得几分，0 为不限。 */
+  | { type: 'trades'; trades: number; points: number; maxPoints: number }
   /** uses：每局最多用几次；0 为不限。 */
   | { type: 'draw_after_skill'; cards: number; uses: number }
-  | { type: 'event_count'; plus: number }
+  /** uses：加成起作用（没有它就不得分，或要与别人平分）才算用一次。 */
+  | { type: 'event_count'; plus: number; uses: number }
   /** 关闭这项能力，仅供开关对比。 */
   | { type: 'none' }
 );
@@ -90,6 +92,8 @@ export interface Config {
   milestone_ability_threshold: number;
   milestone_points_threshold: number;
   milestone_points: number;
+  /** 自己公园目标的属性，里程碑能不能拿分。 */
+  milestone_points_own_goals: boolean;
   /** 每多少张剩余手牌得1分；0 表示不计分。 */
   hand_cards_per_point: number;
 }
@@ -134,8 +138,8 @@ export interface PlayerState {
   milestones: Partial<Record<Attribute, MilestoneChoice>>;
   milestonePoints: number;
   abilityUsed: boolean;
-  /** 先锋能力已用过几次。 */
-  skillDraws: number;
+  /** 有次数限制的能力已用过几次；观赏记已得的分。 */
+  perkUses: Partial<Record<Attribute, number>>;
   /** 发动 Portello 技能后，自己知道的后续事件（按公布顺序）。 */
   knownEvents: EventId[];
   // 以下每轮重置

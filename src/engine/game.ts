@@ -38,7 +38,7 @@ export function newGame(opts: NewGameOptions): StepResult {
   if (eventDeck.length < config.rounds) throw new Error('事件牌不足');
 
   const players = (opts.parks ?? randomParks).map((park): PlayerState => ({
-    park, hand: [], planted: [], placed: [], eventPoints: 0, milestones: {}, milestonePoints: 0, abilityUsed: false, skillDraws: 0, knownEvents: [], fresh: [],
+    park, hand: [], planted: [], placed: [], eventPoints: 0, milestones: {}, milestonePoints: 0, abilityUsed: false, perkUses: {}, knownEvents: [], fresh: [],
     trades: 0, called: false, exchanged: false, extraPlants: 0, doneTrading: false, ready: false,
   }));
   for (let i = 0; i < config.starting_hand; i++) for (const p of players) p.hand.push(deck.pop()!);
@@ -92,7 +92,7 @@ function cloneState(s: GameState): GameState {
     pending: clonePending(s.pending),
     skillQueue: s.skillQueue.slice(),
     players: s.players.map((p) => ({
-      ...p, milestones: { ...p.milestones }, hand: p.hand.slice(), planted: p.planted.slice(), placed: p.placed.slice(),
+      ...p, milestones: { ...p.milestones }, perkUses: { ...p.perkUses }, hand: p.hand.slice(), planted: p.planted.slice(), placed: p.placed.slice(),
       knownEvents: p.knownEvents.slice(), fresh: p.fresh.slice(),
     })),
     deck: s.deck.slice(),
@@ -220,16 +220,21 @@ function startRound(s: GameState, ev: GameEvent[]): void {
   ev.push({ type: 'event_revealed', round: s.round, event: s.currentEvent });
 
   const queue: { player: PlayerId; cards: number }[] = [];
-  s.players.forEach((_, i) => {
-    const player = seatAt(s, i);
-    drawToHand(s, player, 1, ev);
+  const more = (player: PlayerId, last: boolean): void => {
     const perk = activePerk(s.ruleset, s.players[player]!, 'draw_discard');
+    if (perk?.last !== last) return;
     const cards = perk ? drawToHand(s, player, perk.cards, ev) : 0;
     if (perk && cards > 0) {
       ev.push({ type: 'perk', player, attribute: perk.attribute });
       queue.push({ player, cards });
     }
-  });
+  };
+  const seats = s.players.map((_, i) => seatAt(s, i));
+  for (const player of seats) {
+    drawToHand(s, player, 1, ev);
+    more(player, false);
+  }
+  for (const player of seats) more(player, true);
   if (queue.length > 0) s.pending = { type: 'draw_discard', queue };
   else s.phase = 'trade';
 }
@@ -299,9 +304,7 @@ function nextSkill(s: GameState, ev: GameEvent[]): void {
 }
 
 function skillDraw(s: GameState, player: PlayerId): number {
-  const p = s.players[player]!;
-  const perk = activePerk(s.ruleset, p, 'draw_after_skill');
-  return perk && (perk.uses === 0 || p.skillDraws < perk.uses) ? perk.cards : 0;
+  return activePerk(s.ruleset, s.players[player]!, 'draw_after_skill')?.cards ?? 0;
 }
 
 /** 育苗、再生、移栽结算完毕：可再种一张手牌（先锋能力可改为抽牌），然后轮到下一位。 */
@@ -358,7 +361,10 @@ function awardMost(s: GameState, points: number, measure: (p: PlayerState) => nu
   for (const player of winners) {
     // 只有加成影响了结果时才提示：没有它就不得分，或要与别人平分
     const perk = perks[player];
-    if (perk && values.some((v, i) => i !== player && v >= actual[player]!)) ev.push({ type: 'perk', player, attribute: perk.attribute });
+    if (perk && values.some((v, i) => i !== player && v >= actual[player]!)) {
+      countPerk(s.players[player]!, perk.attribute);
+      ev.push({ type: 'perk', player, attribute: perk.attribute });
+    }
   }
   for (const player of winners) addPoints(s, player, points, 'event', ev);
   s.pending = {
@@ -369,6 +375,10 @@ function awardMost(s: GameState, points: number, measure: (p: PlayerState) => nu
     }),
   };
   settleQueue(s);
+}
+
+function countPerk(p: PlayerState, a: Attribute, n = 1): void {
+  p.perkUses[a] = (p.perkUses[a] ?? 0) + n;
 }
 
 function addPoints(s: GameState, player: PlayerId, points: number, reason: 'event' | 'ability', ev: GameEvent[]): void {
@@ -567,7 +577,7 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
       if (p?.type !== 'after_skill' && p?.type !== 'must_plant') break;
       s.pending = null;
       const perk = activePerk(s.ruleset, me, 'draw_after_skill')!;
-      me.skillDraws++;
+      countPerk(me, perk.attribute);
       if (drawToHand(s, player, p.draw, ev) > 0) ev.push({ type: 'perk', player, attribute: perk.attribute });
       return nextSkill(s, ev);
     }
@@ -650,9 +660,12 @@ function completeTrade(s: GameState, from: PlayerId, give: CardId, offer: Offer,
     const p = s.players[player]!;
     p.trades++;
     const perk = activePerk(s.ruleset, p, 'trades');
-    const points = p.trades === 1 ? perk?.points ?? 0 : 0;
+    const points = perk && p.trades === 1 && (perk.maxPoints === 0 || (p.perkUses[perk.attribute] ?? 0) < perk.maxPoints) ? perk.points : 0;
     if (perk && (points > 0 || p.trades > s.ruleset.config.trades_per_round)) ev.push({ type: 'perk', player, attribute: perk.attribute });
-    if (points > 0) addPoints(s, player, points, 'ability', ev);
+    if (perk && points > 0) {
+      countPerk(p, perk.attribute, points);
+      addPoints(s, player, points, 'ability', ev);
+    }
   }
   // 回合未到或正在进行的玩家，可以在自己的回合里发动
   const other = s.players[to]!;

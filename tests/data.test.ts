@@ -14,7 +14,7 @@ test('植物、事件与 v0.3 第8节一致，v0.4（八）和 v0.7 共六种植
   expect(data('plants')).toEqual(inSpec('plants').map((p: { id: string }) => ({ ...p, ...(four.includes(p.id) && { copies: 4 }), ...(p.id === 'acero' && { skill: 'trapianto' }) })));
   const { milestone_threshold: _, milestone_points: __, ...rest } = inSpec('config');
   const patch = JSON.parse(`{${/```json\n("milestone_slots"[\s\S]*?)```/.exec(v4)![1]}}`);
-  expect(data('config')).toEqual({ ...rest, ...patch, rounds: 6, goal_points: { 2: 1, 3: 2, 4: 4 } });
+  expect(data('config')).toEqual({ ...rest, ...patch, rounds: 6, goal_points: { 2: 1, 3: 2, 4: 4 }, milestone_points_own_goals: true }); // 最后一项是后加的开关，默认保持原规则
 });
 
 test('公园与 v0.3 一致，专属技能和时机与 v0.4（二）的表一致', () => {

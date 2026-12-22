@@ -8,12 +8,14 @@ import { BALANCED, abilityValue, afterTransplant, blockChance, drawGain, makeCon
  * full（均衡型，即“普通”）：综合所有得分来源、剩余轮数和手牌价值，始终选自己认为最好的。
  * easy（“轻松”）：同上，偶尔选次优的牌。
  * 以下只用于模拟对照。goal（目标型）：优先公园目标。develop（发展型）：优先占里程碑、拿能力。
+ * event（事件型）：优先争事件积分。
  * greedy：只种植、换苗圃和占里程碑。random（随机型）：随机选合法动作。
  */
-export type Style = 'random' | 'greedy' | 'goal' | 'develop' | 'easy' | 'full';
+export type Style = 'random' | 'greedy' | 'goal' | 'develop' | 'event' | 'easy' | 'full';
 
 const WEIGHTS: Partial<Record<Style, Weights>> = {
   goal: { goal: 2, milestone: 0.2, event: 0.2, ability: 1 },
+  event: { goal: 0.2, milestone: 0.2, event: 2, ability: 1 },
   develop: { goal: 0.2, milestone: 2, event: 0.2, ability: 3 },
 };
 
@@ -202,9 +204,8 @@ function followUp(ctx: Context, planted: readonly CardId[], hand: readonly CardI
 
 function skillDraws(ctx: Context, planted: readonly CardId[]): number {
   const { ruleset: rs, players, me } = ctx.view;
-  const p = players[me]!;
-  const perk = activePerk(rs, { planted, milestones: p.milestones }, 'draw_after_skill');
-  return perk && (perk.uses === 0 || p.skillDraws < perk.uses) ? perk.cards : 0;
+  const { milestones, perkUses } = players[me]!;
+  return activePerk(rs, { planted, milestones, perkUses }, 'draw_after_skill')?.cards ?? 0;
 }
 
 /** 结算一次技能后的估值，含之后可再种的一棵；hand 不含发动用的那张。 */
@@ -307,7 +308,8 @@ function appeal(ctx: Context, player: number, card: CardId): number {
 /** 观赏能力：这位玩家本轮第一次成交能得几分。 */
 function dealPoints(ctx: Context, player: PlayerId): number {
   const p = ctx.view.players[player]!;
-  return p.trades > 0 ? 0 : activePerk(ctx.view.ruleset, p, 'trades')?.points ?? 0;
+  const perk = p.trades > 0 ? null : activePerk(ctx.view.ruleset, p, 'trades');
+  return perk && (perk.maxPoints === 0 || (p.perkUses[perk.attribute] ?? 0) < perk.maxPoints) ? perk.points : 0;
 }
 
 function unlockBonus(ctx: Context): number {

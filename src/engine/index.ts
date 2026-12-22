@@ -5,4 +5,4 @@ export { canTransplant, legalActions, sameAction, SYSTEM, waitingFor } from './l
 export * from './scoring.ts';
 export { redactEvent, viewFor, type PlayerView, type PublicPlayer } from './view.ts';
 export { nextFloat, nextInt, seedToState, shuffled, type RngHolder } from './rng.ts';
-export { activePerk, milestoneStatus, qualified, slotsLeft, type MilestoneStatus } from './milestones.ts';
+export { activePerk, milestoneStatus, pointsAllowed, qualified, slotsLeft, type MilestoneStatus } from './milestones.ts';

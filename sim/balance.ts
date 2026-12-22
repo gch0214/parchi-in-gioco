@@ -273,7 +273,7 @@ async function compare(rs: Ruleset, run: (job: { overrides: RulesetOverrides; pl
 
 const M = (threshold: number, points: number): RulesetOverrides => ({ config: { milestone_points_threshold: threshold, milestone_points: points } });
 /** 能力加强的备选改法，都以 M4 为底；X 为五项合在一起。 */
-function candidates(): Record<string, { zh: string; over: RulesetOverrides }> {
+export function candidates(): Record<string, { zh: string; over: RulesetOverrides }> {
   type Rules = NonNullable<NonNullable<RulesetOverrides['abilities']>['milestones']>;
   const each: Record<string, [string, Rules]> = {
     W: ['水岸：种下的牌可与苗圃互换', { acqua: { type: 'swap_planted' } as never }],
@@ -282,7 +282,13 @@ function candidates(): Record<string, { zh: string; over: RulesetOverrides }> {
     B: ['森林：多抽2张弃2张', { bosco: { cards: 2 } as never }],
     P: ['先锋：每局最多用2次', { pioniere: { uses: 2 } as never }],
   };
-  const out: Record<string, { zh: string; over: RulesetOverrides }> = {};
+  const out: Record<string, { zh: string; over: RulesetOverrides }> = {
+    N: { zh: '新方案', over: {
+      config: { ...M(4, 2).config, goal_points: { 2: 1, 3: 3 }, milestone_points_own_goals: false },
+      extraCopies: { ippocastano: 1, carpino: 1, robinia: 1, acero: 1, ontano: 1, ciliegio: 1 }, // 六种属性各加2
+      abilities: { milestones: { habitat: { uses: 2 }, ornamento: { points: 1, maxPoints: 2 }, acqua: { finalPoints: 1 }, bosco: { last: true, finalPoints: 1 }, ombra: { stormDiscount: 1 } } as never },
+    } },
+  };
   for (const [k, [zh, milestones]] of [...Object.entries(each), ['X', ['推荐组合', Object.assign({}, ...Object.values(each).map((x) => x[1])) as Rules]] as [string, [string, Rules]]]) {
     out[k] = { zh, over: { ...M(4, 2), abilities: { milestones } } };
   }
@@ -308,7 +314,7 @@ async function tune(m: string, players: number[], games: number, seed: string, w
   const out = Object.fromEntries(ATTRIBUTES.map((a) => {
     const rows = diff[a]!;
     const at = [0, 1, 2, 3, 4, 5].map((left) => { const xs = rows.filter((x) => x.left === left); const w = sum(xs.map((x) => x.w)); return { v: w ? sum(xs.map((x) => x.v * x.w)) / w : 0, w: w || 1e-6, k: 1 }; });
-    if (a !== 'habitat') at[0] = { v: 0, w: 1e9, k: 1 }; // 只有生物走廊在占领当轮就可能有用
+    if (a !== 'habitat') at[0] = { v: createRuleset(over).abilities.milestones[a].finalPoints ?? 0, w: 1e9, k: 1 }; // 除终局加分外，只有生物走廊在占领当轮就可能有用
     const pool: typeof at = [];
     for (const x of at) {
       pool.push({ ...x });

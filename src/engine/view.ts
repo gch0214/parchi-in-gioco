@@ -12,7 +12,7 @@ export interface PublicPlayer {
   milestones: Readonly<Partial<Record<Attribute, MilestoneChoice>>>;
   milestonePoints: number;
   abilityUsed: boolean;
-  skillDraws: number;
+  perkUses: Readonly<Partial<Record<Attribute, number>>>;
   handCount: number;
   fresh: readonly CardId[];
   trades: number;
@@ -66,7 +66,7 @@ export function viewFor(s: GameState, me: PlayerId): PlayerView {
     players: s.players.map((q, i) => ({
       park: q.park, planted: q.planted,
       placed: q.placed.map(({ use, card }) => ({ use, card: i === me || s.phase !== 'commit' ? card : null })),
-      eventPoints: q.eventPoints, milestones: q.milestones, milestonePoints: q.milestonePoints, abilityUsed: q.abilityUsed, skillDraws: q.skillDraws,
+      eventPoints: q.eventPoints, milestones: q.milestones, milestonePoints: q.milestonePoints, abilityUsed: q.abilityUsed, perkUses: q.perkUses,
       handCount: q.hand.length, fresh: q.fresh, trades: q.trades, called: q.called, exchanged: q.exchanged, extraPlants: q.extraPlants,
       doneTrading: q.doneTrading, ready: q.ready,
     })),
