@@ -107,7 +107,7 @@ test('本局记录写明自己的公园和种子，终局后附得分', () => {
   expect(text()).toContain('你是 Boscoincittà</b>（社区造林），目标：森林、先锋');
   expect(text()).toContain('种子 a&#60;b');
   expect(text()).not.toContain('最终得分');
-  finish(s, (legal) => legal[0]!);
+  finish(s, (legal) => legal.at(-1)!);
   expect(text()).toContain('最终得分');
 });
 
