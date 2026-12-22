@@ -8,6 +8,7 @@ import { plantPreview } from './hints.ts';
 import { chip, goalText, SKILLS, slotText, tipChip } from './rulebook.ts';
 import { complete, milestoneToken, pickable, playerToken, wantToken, type Selection } from './select.ts';
 import { ATTR, effectText, eventReminder, eventTodo, myEffect, perkText, playerName, skillText, STATUS } from './text.ts';
+import { CURRENT } from './versions.ts';
 
 export interface SheetView { title: string; body: string; buttons: Button[]; /** 不能用 × 关掉。 */ sticky?: boolean; wide?: boolean }
 
@@ -192,11 +193,15 @@ export function listSheet(title: string, v: PlayerView, ids: readonly CardId[]):
   return { title, body: ids.length ? `<div class="grid">${ids.map((c) => card(v, c, `card|discard|${c}`)).join('')}</div>` : '<p>还没有牌。</p>', buttons: [{ label: '关闭', act: 'close', primary: true }] };
 }
 
-export function logSheet(messages: readonly { round: number; text: string }[]): SheetView {
+/** 本局记录。顶部写明自己是哪座公园；终局后附上各家得分，复制出去也看得懂。 */
+export function logSheet(v: PlayerView, messages: readonly { round: number; text: string }[], result: GameResult | null, seed = ''): SheetView {
+  const park = v.ruleset.parks[v.players[v.me]!.park]!;
+  const about = `<p><b>你是 ${park.name}</b>（${park.role}），目标：${park.goals.map((g) => ATTR[g].zh).join('、')}</p>
+    <p class="where">${v.players.length}人局 · 规则 ${CURRENT.id}${seed ? ` · 种子 ${seed.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}` : ''}</p>${result ? `<h3>最终得分</h3>${scoreTable(v, result)}` : ''}`;
   const rounds = [...new Set(messages.map((m) => m.round))].reverse();
   return {
     title: '本局记录',
-    body: rounds.map((r) => `<h3>${r ? `第${r}轮` : '开局'}</h3><ol class="history">${messages.filter((m) => m.round === r).map((m) => `<li>${m.text}</li>`).join('')}</ol>`).join(''),
+    body: about + rounds.map((r) => `<h3>${r ? `第${r}轮` : '开局'}</h3><ol class="history">${messages.filter((m) => m.round === r).map((m) => `<li>${m.text}</li>`).join('')}</ol>`).join(''),
     buttons: [{ label: '关闭', act: 'close', primary: true }],
   };
 }

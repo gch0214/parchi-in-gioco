@@ -4,7 +4,7 @@ import { rulebook } from '../src/ui/rulebook.ts';
 import { complete, pickable, toggle, tokensOf, type Selection } from '../src/ui/select.ts';
 import { ME, Session, type GameSetup } from '../src/ui/session.ts';
 import { askMore, goalsDone, hints, morePlants, plantPreview } from '../src/ui/hints.ts';
-import { groupOf, stormSheet } from '../src/ui/sheets.ts';
+import { groupOf, logSheet, stormSheet } from '../src/ui/sheets.ts';
 import { tipText, eventTodo } from '../src/ui/text.ts';
 import { states } from '../src/ui/render.ts';
 import { BUILD, CURRENT, VERSIONS, versionList } from '../src/ui/versions.ts';
@@ -100,6 +100,16 @@ test('播报不泄露他人的牌，也没有漏写的内容', () => {
     for (const m of texts.filter((x) => x.includes('扣下一张'))) expect(m).toMatch(/(横放扣下一张，准备种植|竖放扣下一张，准备用技能)$/);
   }
 }, 30_000);
+
+test('本局记录写明自己的公园和种子，终局后附得分', () => {
+  const s = new Session({ ...base, seed: 'a<b', park: 'boscoincitta' });
+  const text = () => logSheet(s.view, s.messages, s.result, s.setup.seed).body;
+  expect(text()).toContain('你是 Boscoincittà</b>（社区造林），目标：森林、先锋');
+  expect(text()).toContain('种子 a&#60;b');
+  expect(text()).not.toContain('最终得分');
+  finish(s, (legal) => legal[0]!);
+  expect(text()).toContain('最终得分');
+});
 
 test('规则书写全了所有卡牌、技能和能力，且数值随配置变化', () => {
   const rs = createRuleset();

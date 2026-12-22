@@ -600,7 +600,7 @@ document.addEventListener('click', (ev) => {
   }
   if (!table || !v) return;
   switch (cmd) {
-    case 'log': return openSheet({ view: () => logSheet(table!.messages) });
+    case 'log': return openSheet({ view: () => logSheet(table!.view, table!.messages, table!.result, table instanceof Session ? table.setup.seed : '') });
     case 'board': return openSheet({ view: () => boardSheet(v) });
     case 'discards': return openSheet({ view: () => listSheet('弃牌堆', v, v.discard) });
     case 'seat': {
