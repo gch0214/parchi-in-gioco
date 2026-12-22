@@ -1,5 +1,5 @@
 // 平衡性测试（docs/spec-v0.5.md 第三部分）。结果为 Markdown，粘进 docs/balance-log.md。
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
@@ -24,7 +24,7 @@ const HELP = `用法：node sim/balance.ts <步骤> [选项]
   overall   第三、四步：整体平衡与逐项统计
   abc       移栽 A、B、C 三版对比（docs/spec-v0.6.md）
   tune      里程碑四种规则下，各能力分别值多少分；用 --json 存成文件
-  milestones 里程碑 M1–M4 对比，--tunings 给出上一步的文件，--only 如 M1,M3
+  milestones 里程碑 M1–M4 对比，--tunings 给出上一步的文件，--only 如 M1,M3；--json 文件已有的部分直接沿用，可中断后续跑
   toggles   第四步：开关对比，同一种子每次只关一项
 选项：--players 3,4,5,6  --games N  --seed 1  --workers N  --override '<JSON>'  --only 关键字（toggles 只跑部分项目）  --json 文件（另存原始统计）`;
 
@@ -124,7 +124,8 @@ async function main(): Promise<void> {
       break;
     case 'milestones': {
       const tunings = v.tunings ? JSON.parse(readFileSync(v.tunings, 'utf8')) as Record<string, Tuning> : {};
-      for (const n of players) await milestones(rs, run, raw, n, picked(v.only), tunings, games, v.seed);
+      if (v.json && existsSync(v.json)) Object.assign(raw, JSON.parse(readFileSync(v.json, 'utf8')));
+      for (const n of players) await milestones(rs, run, raw, n, picked(v.only), tunings, games, v.seed, v.json);
       break;
     }
     case 'toggles':
@@ -298,18 +299,24 @@ async function tune(m: string, players: number[], games: number, seed: string, w
     }
     return [a, pool.flatMap((x) => Array<number>(x.k).fill(Math.max(0, Math.round(20 * x.v) / 20)))];
   })) as Tuning;
+  // 最后一轮才占领的很少，直接测的误差太大：按较长时段的每轮平均收益推算
+  out.habitat[0] = Math.round(20 * sum([3, 4, 5].map((k) => out.habitat[k]! / (k + 1) / 3))) / 20;
   console.log(`\n${m}（${zh}）能力估值，按占领后剩余轮数\n\n${head('能力', '0', '1', '2', '3', '4', '5')}`);
   for (const a of ATTRIBUTES) console.log(row(`${ATTR[a].zh}`, ...out[a].map((x) => x.toFixed(2))));
   return out;
 }
 
 type MJob = { overrides: RulesetOverrides; players: number; tuning?: Tuning; plans?: MilestonePlan[]; outcomes?: boolean; half?: boolean };
-async function milestones(rs: Ruleset, run: (job: MJob) => Promise<Study>, raw: Record<string, unknown>, n: number, ms: string[], tunings: Record<string, Tuning>, games: number, seed: string): Promise<void> {
+async function milestones(rs: Ruleset, run: (job: MJob) => Promise<Study>, raw: Record<string, unknown>, n: number, ms: string[], tunings: Record<string, Tuning>, games: number, seed: string, file: string): Promise<void> {
   const PLANS: [MilestonePlan, MilestonePlan][] = [['mix', 'points'], ['ability', 'points'], ['ability', 'mix']];
   const PLAN = { free: '自己决定', ability: '只拿能力', points: '只拿分', mix: '前三轮能力、后三轮拿分' };
-  const all: { free: Study; duel: { share: number; gap: number }[]; perk: { users: number; win: number; score: number }[] }[] = [];
+  type Result = { free: Study; duel: { share: number; gap: number }[]; perk: { users: number; win: number; score: number }[] };
+  const all: Result[] = [];
   for (const m of ms) {
     const { over } = MILESTONES[m]!;
+    const key = `${n}:${m}:${games}:${seed}`;
+    const done = raw[key] as Result | undefined;
+    if (done) { all.push(done); continue; }
     const job = { overrides: over, players: n, ...(tunings[m] && { tuning: tunings[m] }) };
     const free = await run({ ...job, outcomes: true });
     const duel = [];
@@ -328,7 +335,8 @@ async function milestones(rs: Ruleset, run: (job: MJob) => Promise<Study>, raw: 
       perk.push({ users, win: (100 * (on - off)) / users, score: gain / users });
     }
     all.push({ free, duel, perk });
-    raw[`${n}:${m}`] = { free: { ...free, log: null }, duel, perk };
+    raw[key] = { free: { ...free, log: null }, duel, perk };
+    if (file) writeFileSync(file, JSON.stringify(raw));
   }
   const seats = games * n;
   const idx = Array.from({ length: rs.config.rounds }, (_, i) => i + 1);
