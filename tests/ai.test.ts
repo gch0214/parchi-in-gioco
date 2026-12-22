@@ -45,13 +45,13 @@ test('电脑玩家扣下完成目标的牌，并用庇护保住要紧的植物',
   expect(pick(asked, 1)).toEqual({ type: 'respond', with: 'protezione', card: 'platano#1' });
 });
 
-test('里程碑的选择随局面变化：前期拿能力，够3个或到后期拿分，也会等待', () => {
+test('里程碑的选择随局面变化：前期拿能力，够4个或到后期拿分，也会等待', () => {
   const at = (round: number, planted: string[], event = 'topi', hand = ['tiglio', 'robinia']): Action =>
     pick(reveal(setup({ parks: ['cave', 'sempione', 'stella', 'portello'], round, event, hands: [hand], planted: [planted, [], [], []] }), {}).state);
-  expect(at(1, ['farnia', 'olmo'], 'fashion_week', ['cedro', 'ginkgo'])).toMatchObject({ choice: 'ability' });
-  expect(at(6, ['farnia', 'tiglio', 'robinia'])).toMatchObject({ attribute: 'habitat', choice: 'points' });
+  expect(at(1, ['farnia', 'olmo', 'tiglio'], 'fashion_week', ['cedro', 'ginkgo'])).toMatchObject({ choice: 'ability' });
+  expect(at(6, ['farnia', 'tiglio', 'robinia', 'olmo'])).toMatchObject({ attribute: 'habitat', choice: 'points' });
   const seen = new Set<string>();
-  for (const round of [1, 2, 3, 4, 5, 6]) for (const p of [['farnia', 'frassino'], ['salice', 'cedro'], ['betulla', 'ginkgo'], ['farnia', 'olmo']]) seen.add(at(round, p).type);
+  for (const round of [1, 2, 3, 4, 5, 6]) for (const p of [['farnia', 'frassino', 'pino_nero'], ['salice', 'cedro', 'platano'], ['betulla', 'ginkgo', 'ontano'], ['farnia', 'olmo', 'tiglio']]) seen.add(at(round, p).type);
   expect([...seen].sort()).toEqual(['milestone', 'milestone_pass']);
 });
 

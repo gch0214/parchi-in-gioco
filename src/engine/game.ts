@@ -3,7 +3,7 @@ import {
 } from './legal.ts';
 import { activePerk, qualified, slotsLeft } from './milestones.ts';
 import { nextInt, seedToState, shuffled } from './rng.ts';
-import { ATTRIBUTES, createRuleset } from './ruleset.ts';
+import { createRuleset } from './ruleset.ts';
 import { countAttribute, countAttributeTypes } from './scoring.ts';
 import type {
   Action, Attribute, CardId, EventId, GameEvent, GameState, LogEntry, Offer, ParkId, PlayerId, PlayerState, Ruleset, StepResult,
@@ -270,21 +270,17 @@ function reveal(s: GameState, ev: GameEvent[]): void {
   s.phase = 'reveal';
   const seats = s.players.map((_, i) => seatAt(s, i));
   ev.push({ type: 'revealed', placements: seats.map((player) => ({ player, cards: s.players[player]!.placed.slice() })) });
-  const swaps: { player: PlayerId; cards: CardId[] }[] = [];
   for (const player of seats) {
     const p = s.players[player]!;
-    const cards = p.placed.flatMap((x) => (x.use === 'plant' ? [x.card] : []));
     for (const { card, use } of p.placed) {
       if (use !== 'plant') continue;
       p.planted.push(card);
       ev.push({ type: 'planted', player, card, from: 'hand' });
     }
     p.placed = p.placed.filter((x) => x.use === 'skill');
-    if (cards.length > 0 && activePerk(s.ruleset, p, 'swap_planted')) swaps.push({ player, cards });
   }
   s.skillQueue = seats.filter((i) => s.players[i]!.placed.length > 0);
-  if (swaps.length > 0 && s.nursery.length > 0) s.pending = { type: 'swap_planted', queue: swaps };
-  else nextSkill(s, ev);
+  nextSkill(s, ev);
 }
 
 function nextSkill(s: GameState, ev: GameEvent[]): void {
@@ -381,7 +377,7 @@ function countPerk(p: PlayerState, a: Attribute, n = 1): void {
   p.perkUses[a] = (p.perkUses[a] ?? 0) + n;
 }
 
-function addPoints(s: GameState, player: PlayerId, points: number, reason: 'event' | 'ability', ev: GameEvent[]): void {
+function addPoints(s: GameState, player: PlayerId, points: number, reason: 'event' | 'ability' | 'perk', ev: GameEvent[]): void {
   s.players[player]!.eventPoints += points;
   ev.push({ type: 'points', player, points, reason });
 }
@@ -515,19 +511,6 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
       return;
 
     // ----- 技能结算 -----
-    case 'swap_planted':
-      if (p?.type !== 'swap_planted') break;
-      if (a.swap) {
-        const { give, take } = a.swap;
-        move(me.planted, s.nursery, give);
-        move(s.nursery, me.planted, take);
-        ev.push({ type: 'perk', player, attribute: activePerkOf(s, 'swap_planted') }, { type: 'swapped_planted', player, give, take });
-      }
-      p.queue.shift();
-      if (p.queue.length > 0) return;
-      s.pending = null;
-      return nextSkill(s, ev);
-
     case 'skill': {
       if (p?.type !== 'skill') break;
       ev.push({ type: 'skill_used', player, skill: a.skill, card: p.card });
@@ -601,11 +584,6 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
   throw new Error(`动作与状态不符：${a.type}`);
 }
 
-/** 换走一张后能力可能当即暂停，所以按类型找属性。 */
-function activePerkOf(s: GameState, type: 'swap_planted'): Attribute {
-  return ATTRIBUTES.find((x) => s.ruleset.abilities.milestones[x].type === type)!;
-}
-
 function markAbility(s: GameState, player: PlayerId, ev: GameEvent[]): void {
   const p = s.players[player]!;
   p.abilityUsed = true;
@@ -661,10 +639,10 @@ function completeTrade(s: GameState, from: PlayerId, give: CardId, offer: Offer,
     p.trades++;
     const perk = activePerk(s.ruleset, p, 'trades');
     const points = perk && p.trades === 1 && (perk.maxPoints === 0 || (p.perkUses[perk.attribute] ?? 0) < perk.maxPoints) ? perk.points : 0;
-    if (perk && (points > 0 || p.trades > s.ruleset.config.trades_per_round)) ev.push({ type: 'perk', player, attribute: perk.attribute });
+    if (perk && p.trades > s.ruleset.config.trades_per_round) ev.push({ type: 'perk', player, attribute: perk.attribute });
     if (perk && points > 0) {
       countPerk(p, perk.attribute, points);
-      addPoints(s, player, points, 'ability', ev);
+      addPoints(s, player, points, 'perk', ev);
     }
   }
   // 回合未到或正在进行的玩家，可以在自己的回合里发动

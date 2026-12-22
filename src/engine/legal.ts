@@ -24,7 +24,6 @@ export function waitingFor(s: GameState): PlayerId[] {
       case 'skill':
         return [p.player];
       case 'draw_discard':
-      case 'swap_planted':
         return [p.queue[0]!.player];
       default:
         return [p.queue[0]!];
@@ -231,8 +230,6 @@ function pendingActions(s: GameState, player: PlayerId): Action[] {
       return [{ type: 'call_answer', give: null }, ...me.hand.filter((c) => s.ruleset.cards[c]!.attributes.includes(p.want)).map((give): Action => ({ type: 'call_answer', give }))];
     case 'call_choice':
       return [{ type: 'call_choose', player: null }, ...p.answers.map((o): Action => ({ type: 'call_choose', player: o.player }))];
-    case 'swap_planted':
-      return [{ type: 'swap_planted', swap: null }, ...p.queue[0]!.cards.flatMap((give) => s.nursery.map((take): Action => ({ type: 'swap_planted', swap: { give, take } })))];
     case 'after_trade':
       return [{ type: 'ability', ability: 'draw_discard' }, { type: 'skip_ability' }];
     case 'order_events':
@@ -276,7 +273,6 @@ export function sameAction(a: Action, b: Action): boolean {
     const u = x[k];
     const v = y[k];
     if (Array.isArray(u) && Array.isArray(v)) return u.length === v.length && u.every((e, i) => e === v[i]);
-    if (u && v && typeof u === 'object' && typeof v === 'object') return JSON.stringify(u) === JSON.stringify(v);
     return u === v;
   });
 }

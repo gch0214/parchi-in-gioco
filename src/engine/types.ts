@@ -59,8 +59,6 @@ export type MilestoneRule = { zh: string; text: string; finalPoints?: number } &
   /** last：等所有人都抽完牌，才轮到多抽的。 */
   | { type: 'draw_discard'; cards: number; last: boolean }
   | { type: 'nursery_exchange'; cards: number }
-  /** 本轮横放种下的牌，亮牌后可有一张与苗圃互换。 */
-  | { type: 'swap_planted' }
   /** stormDiscount：暴风雨少付几份代价。 */
   | { type: 'shelter'; stormDiscount: number }
   /** points：每轮第一次成交得几分；maxPoints：每局最多得几分，0 为不限。 */
@@ -178,8 +176,6 @@ export type Pending =
   /** 回合已过的玩家响应成交后，可立即发动“完成交易后”的专属技能。 */
   | { type: 'after_trade'; player: PlayerId }
   | { type: 'order_events'; player: PlayerId }
-  /** 亮牌后、技能之前：队首玩家可把 cards 中的一张与苗圃互换。 */
-  | { type: 'swap_planted'; queue: { player: PlayerId; cards: CardId[] }[] }
   /** 亮牌后结算技能；目标此时才选。 */
   | { type: 'skill'; player: PlayerId; skill: SkillId; card: CardId }
   /** 资源调配附带的种植；draw 大于0时（先锋能力），可以不种，改为抽 draw 张。 */
@@ -259,8 +255,6 @@ export type Action =
   | { type: 'ability'; ability: 'discard_extra_plant'; cards: CardId[] }
   /** 按公布顺序排列。 */
   | { type: 'order_events'; order: EventId[] }
-  /** 把刚种下的 give 换成苗圃的 take；null 为不换。 */
-  | { type: 'swap_planted'; swap: { give: CardId; take: CardId } | null }
   // 技能结算
   | { type: 'skill'; skill: 'propagazione'; take: CardId }
   | { type: 'skill'; skill: 'rigenerazione'; take: CardId }
@@ -296,7 +290,6 @@ export type EventBody =
   /** 只有双方知道 get。 */
   | { type: 'trade_done'; player: PlayerId; to: PlayerId; give: CardId; get?: CardId }
   | { type: 'exchanged'; player: PlayerId; give: CardId[]; take: CardId[]; with: 'nursery' | 'discard' }
-  | { type: 'swapped_planted'; player: PlayerId; give: CardId; take: CardId }
   | { type: 'nursery_refreshed'; player: PlayerId; cards: CardId[] }
   | { type: 'events_seen'; player: PlayerId; events?: EventId[] }
   | { type: 'commit_started' }
@@ -316,7 +309,7 @@ export type EventBody =
   | { type: 'milestone_passed'; player: PlayerId }
   /** 长期能力实际发挥了作用。 */
   | { type: 'perk'; player: PlayerId; attribute: Attribute }
-  | { type: 'points'; player: PlayerId; points: number; reason: 'event' | 'ability' }
+  | { type: 'points'; player: PlayerId; points: number; reason: 'event' | 'ability' | 'perk' }
   | { type: 'discarded'; player: PlayerId; cards: CardId[] }
   /** 付了暴风雨的代价：弃掉 cards，另有 points 份选择扣分，实际扣了 lost 分。 */
   | { type: 'storm_paid'; player: PlayerId; cards: CardId[]; points: number }

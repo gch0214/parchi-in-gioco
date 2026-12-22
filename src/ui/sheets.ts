@@ -7,7 +7,7 @@ import { button, card, goalRows, placed, states, type Button } from './render.ts
 import { plantPreview } from './hints.ts';
 import { chip, goalText, SKILLS, slotText, tipChip } from './rulebook.ts';
 import { complete, milestoneToken, pickable, playerToken, wantToken, type Selection } from './select.ts';
-import { ATTR, effectText, eventReminder, eventTodo, perkText, playerName, skillText, STATUS } from './text.ts';
+import { ATTR, effectText, eventReminder, eventTodo, myEffect, perkText, playerName, skillText, STATUS } from './text.ts';
 
 export interface SheetView { title: string; body: string; buttons: Button[]; /** 不能用 × 关掉。 */ sticky?: boolean; wide?: boolean }
 
@@ -98,9 +98,18 @@ export function milestoneSheet(v: PlayerView, sel: Selection, passAct: Button | 
   const chosen = pick?.type === 'milestone' ? `占领${ATTR[pick.attribute].zh}，${pick.choice === 'points' ? `拿${c.milestone_points}分` : '拿能力'}` : '确认占领';
   return {
     title: '占领里程碑',
-    body: `<p>这一轮最多占${c.milestones_per_round}个。${left > 0 ? `之后还有${left}轮。` : '这是最后一轮。'}${event ? `${event}。` : ''}</p>${remind && left < 1 && attrs.some((a) => slotsLeft(rs, v.players, a) > 0) ? '<p class="note">这是最后一轮，能力可能不再有机会使用。</p>' : ''}${attrs.map(row).join('')}`,
+    body: `<p>这一轮最多占${c.milestones_per_round}个。${left > 0 ? `之后还有${left}轮。` : '这是最后一轮。'}${event ? `${event}。` : ''}</p>${remind && left < 1 && attrs.some((a) => slotsLeft(rs, v.players, a) > 0) ? '<p class="note">这是最后一轮，能力只对本轮事件和终局加分还有用。</p>' : ''}${attrs.map(row).join('')}`,
     buttons: [{ label: chosen, act: 'confirm', primary: true, disabled: !pick }, ...(passAct ? [passAct] : [])],
   };
+}
+
+/** 有次数或分数上限的能力，写明用了多少。 */
+function usedText(rs: Ruleset, p: PlayerView['players'][number], a: Attribute): string {
+  const m = rs.abilities.milestones[a];
+  if (p.milestones[a] !== 'ability') return '';
+  const used = p.perkUses[a] ?? 0;
+  if (m.type === 'event_count' && m.uses > 0) return `，用了${used}/${m.uses}次`;
+  return m.type === 'trades' && m.maxPoints > 0 ? `，已得${used}/${m.maxPoints}分` : '';
 }
 
 export function boardSheet(v: PlayerView): SheetView {
@@ -111,7 +120,7 @@ export function boardSheet(v: PlayerView): SheetView {
     body: `<p>每轮事件结算之前，每人可占${c.milestones_per_round}个。有${c.milestone_ability_threshold}个可拿能力，有${c.milestone_points_threshold}个可拿${c.milestone_points}分。</p>
       <ul class="lines">${ATTRIBUTES.map((a) => {
         const left = slotsLeft(rs, v.players, a);
-        const who = v.players.flatMap((p, i) => (p.milestones[a] ? [`${playerName(v, i)}（${STATUS[milestoneStatus(rs, p, a)]}）`] : []));
+        const who = v.players.flatMap((p, i) => (p.milestones[a] ? [`${playerName(v, i)}（${STATUS[milestoneStatus(rs, p, a)]}${usedText(rs, p, a)}）`] : []));
         return `<li>${tipChip(a)} <b>${left ? `剩${left}个名额` : '名额已满'}</b>${who.length ? `<br>${who.join('、')}` : ''}<br>${perkText(rs, a).zh}：${perkText(rs, a).text}</li>`;
       }).join('')}</ul>`,
     buttons: [{ label: '关闭', act: 'close', primary: true }],
@@ -135,7 +144,7 @@ export function eventSheet(v: PlayerView): SheetView {
   const e = v.ruleset.events[v.currentEvent]!;
   return {
     title: `第${v.round}轮`, sticky: true,
-    body: `<div class="bigevent"><h3>${e.zh}</h3><p>${e.it}</p><p>${effectText(e.effect)}</p></div><h3>这轮你要做什么</h3><p>${eventTodo(e.effect)}</p>`,
+    body: `<div class="bigevent"><h3>${e.zh}</h3><p>${e.it}</p><p>${effectText(e.effect)}</p></div><h3>这轮你要做什么</h3><p>${eventTodo(myEffect(v)!)}</p>`,
     buttons: [{ label: '开始这一轮', act: 'close-event', primary: true }],
   };
 }
@@ -144,8 +153,8 @@ export function eventSheet(v: PlayerView): SheetView {
 
 /** 列出可用的付法，以及付完后的手牌数和积分。 */
 export function stormSheet(v: PlayerView, ways: readonly number[], exempt: Button | null): SheetView {
-  const e = v.ruleset.events[v.currentEvent]!.effect;
-  const costs = e.type === 'storm' ? e.costs : 0;
+  const e = myEffect(v);
+  const costs = e?.type === 'storm' ? e.costs : 0;
   const me = v.players[v.me]!;
   const points = me.eventPoints;
   const row = (act: string, title: string, hand: number, left: number): string =>
@@ -233,7 +242,7 @@ export function lessonSheet(v: PlayerView, done: boolean): SheetView {
   }
   const p = v.players[v.me]!;
   const s = scoreOf(v.ruleset, p, v.hand.length);
-  const rows: [string, number][] = [['已种植的植物', s.planted], ...s.goals.map((g): [string, number] => [`${ATTR[g.attribute].zh}目标（${g.count}个）`, g.points]), ['里程碑（都拿了能力）', s.milestones], ['事件积分', s.events], [`剩余手牌（${v.hand.length}张）`, s.hand]];
+  const rows: [string, number][] = [['已种植的植物', s.planted], ...s.goals.map((g): [string, number] => [`${ATTR[g.attribute].zh}目标（${g.count}个）`, g.points]), ['里程碑（拿了能力）', s.milestones], ['事件积分', s.events], [`剩余手牌（${v.hand.length}张）`, s.hand]];
   return {
     title: `你得了${s.total}分`, sticky: true,
     body: `<ul class="rank">${rows.map(([k, n]) => `<li><span>${k}</span><b>${n}分</b></li>`).join('')}<li class="mine"><span>总分</span><b>${s.total}分</b></li></ul>`,
@@ -249,7 +258,7 @@ export function helpSheet(rs: Ruleset): SheetView {
       <h3>六种属性和里程碑能力</h3><ul class="lines">${ATTRIBUTES.map((a) => `<li>${chip(a)} <b>${perkText(rs, a).zh}</b>：${perkText(rs, a).text}</li>`).join('')}</ul>
       <p>每种属性的名额：${slotText(rs)}。有${c.milestone_ability_threshold}个可拿能力，有${c.milestone_points_threshold}个可拿${c.milestone_points}分，每轮最多占${c.milestones_per_round}个。</p>
       <h3>五种技能</h3><ul class="lines">${SKILLS.map((k) => `<li><b>${skillText(rs, k).zh} ${skillText(rs, k).it}</b>：${skillText(rs, k).text}</li>`).join('')}</ul>
-      <h3>计分</h3><ul class="lines"><li>每张已种植的植物${c.points_per_plant}分</li><li>两项公园目标，每项${goalText(rs)}</li><li>里程碑每次拿分${c.milestone_points}分</li><li>事件积分</li>${c.hand_cards_per_point ? `<li>剩余手牌每${c.hand_cards_per_point}张1分</li>` : ''}</ul>
+      <h3>计分</h3><ul class="lines"><li>每张已种植的植物${c.points_per_plant}分</li><li>两项公园目标，每项${goalText(rs)}</li><li>里程碑每次拿分${c.milestone_points}分，有些能力终局时也加分</li><li>事件积分</li>${c.hand_cards_per_point ? `<li>剩余手牌每${c.hand_cards_per_point}张1分</li>` : ''}</ul>
       <h3>事件</h3><ul class="lines">${Object.values(rs.events).map((e) => `<li><b>${e.zh}</b>：${effectText(e.effect)}</li>`).join('')}</ul>`,
     buttons: [{ label: '看完整规则书', act: 'rules', primary: true }, { label: '关闭', act: 'close' }],
   };

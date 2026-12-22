@@ -2,7 +2,7 @@
 import {
   activePerk, ATTRIBUTES, countAttribute, countAttributeTypes, goalPoints, goalTop, slotsLeft, type Attribute, type CardId, type PlayerView,
 } from '../engine/index.ts';
-import { ATTR } from './text.ts';
+import { ATTR, myEffect } from './text.ts';
 
 const LIMIT = 3;
 
@@ -34,7 +34,7 @@ export function hints(v: PlayerView): string[] {
 
 function eventHint(v: PlayerView): string[] {
   const rs = v.ruleset;
-  const e = rs.events[v.currentEvent]?.effect;
+  const e = myEffect(v);
   if (!e || v.next === 'round') return [];
   if (e.type === 'storm') return [`本轮有暴风雨：要付${e.costs}份代价，你有${v.hand.length}张手牌、${v.players[v.me]!.eventPoints}分事件积分`];
   if (e.type !== 'most' && e.type !== 'most_attribute_types') return [];
@@ -77,7 +77,8 @@ function milestoneHints(v: PlayerView): string[] {
     const n = countAttribute(rs, me.planted, a);
     const slots = `还剩${left}个名额`;
     if (n >= c.milestone_points_threshold) return [{ rank: 0, text: `${ATTR[a].zh}已够拿里程碑${c.milestone_points}分，${slots}` }];
-    if (n === c.milestone_points_threshold - 1) return [{ rank: 1, text: `${ATTR[a].zh}再加1个可拿里程碑${c.milestone_points}分，${slots}` }];
+    const more = `再加${c.milestone_points_threshold - n}个可拿${c.milestone_points}分`;
+    if (n >= c.milestone_ability_threshold) return [{ rank: 1, text: `${ATTR[a].zh}已够拿里程碑能力，${more}，${slots}` }];
     if (n > 0 && n === c.milestone_ability_threshold - 1) return [{ rank: 2, text: `${ATTR[a].zh}再加1个可拿里程碑能力，${slots}` }];
     return [];
   }).sort((x, y) => x.rank - y.rank).map((x) => x.text);

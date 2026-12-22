@@ -107,6 +107,8 @@ test('规则书写全了所有卡牌、技能和能力，且数值随配置变�
   for (const x of [...Object.values(rs.plants), ...Object.values(rs.events)]) expect(html).toContain(x.zh);
   for (const p of Object.values(rs.parks)) for (const t of [p.name, p.ability, p.when]) expect(html).toContain(t);
   for (const m of Object.values(rs.abilities.milestones)) expect(html).toContain(m.zh);
+  expect(html).toContain('刺槐5张；');
+  for (const t of ['该属性至少3个', '该属性至少4个', '2个得1分，3个及以上得3分', '只付1份代价', '<b>14</b>']) expect(html).toContain(t);
   expect(html).not.toMatch(/undefined|NaN|\[object|电脑|网页/);
   expect(rulebook(createRuleset({ config: { milestone_points: 7 } }))).toContain('立即得7分');
 });
@@ -114,11 +116,11 @@ test('规则书写全了所有卡牌、技能和能力，且数值随配置变�
 test('得分提示：最多三条，只说眼前的事实；种植预览写出目标变化', () => {
   const s = setup({
     parks: ['nord', 'sempione', 'stella', 'cave'], event: 'ondata_di_calore', hands: [['olmo'], ['farnia'], [], []],
-    planted: [['farnia', 'frassino', 'pino_nero', 'salice'], ['platano', 'cedro'], [], []], milestones: [{ bosco: 'points' }, { acqua: 'points' }, {}, {}],
+    planted: [['farnia', 'frassino', 'taxodio', 'salice'], ['platano', 'cedro'], [], []], milestones: [{ bosco: 'points' }, { acqua: 'points' }, {}, {}],
   });
   const v = viewFor(s, 0);
-  expect(hints(v)).toEqual(['本轮比遮荫：你有0个，对手中最多的是2个', '森林再加1个，目标分从2分升到4分', '水岸再加1个可拿里程碑3分，还剩1个名额']);
-  expect(plantPreview(v, 'olmo#1')).toBe('植物＋1分，森林3→4（目标＋2分），栖息1→2（目标＋1分）');
+  expect(hints(v)).toEqual(['本轮比遮荫：你有0个，对手中最多的是2个', '森林再加1个，目标分从1分升到3分', '水岸已够拿里程碑能力，再加1个可拿2分，还剩1个名额']);
+  expect(plantPreview(v, 'olmo#1')).toBe('植物＋1分，森林2→3（目标＋2分），栖息2→3（目标＋2分）');
   // 对手的手牌怎么变，提示都一样
   const t = structuredClone(s);
   t.players[1]!.hand = [t.deck.pop()!];
@@ -130,7 +132,7 @@ test('得分提示：最多三条，只说眼前的事实；种植预览写出�
 
 test('名额已满：不再提示争取，面板标出“满”', () => {
   const s = setup({ parks: ['nord', 'sempione', 'stella'], planted: [['salice', 'taxodio'], ['ontano', 'pioppo_bianco', 'salice'], []], milestones: [{}, {}, {}] });
-  expect(hints(viewFor(s, 0)).join()).toContain('水岸再加1个可拿里程碑3分');
+  expect(hints(viewFor(s, 0)).join()).toContain('水岸再加1个可拿里程碑能力');
   expect(states(viewFor(s, 0), 0, true)).not.toContain('名额已满');
   s.players[1]!.milestones = { acqua: 'points' };
   expect(hints(viewFor(s, 0)).join()).not.toContain('水岸');
@@ -166,6 +168,10 @@ test('暴风雨弹层列出付法和付完后的手牌、积分；每个图标�
   s.players[0]!.eventPoints = 1;
   const html = stormSheet(viewFor(s, 0), [2, 1, 0], { label: '', act: 'do|9' }).body;
   for (const t of ['弃2张手牌', '手牌 3→1张　事件积分 1→1分', '弃1张手牌，扣1分', '手牌 3→2张　事件积分 1→0分', '扣2分', '手牌 3→3张　事件积分 1→-1分', '用专属技能免除全部代价']) expect(html).toContain(t);
+  // 浓荫庇护生效：只付1份
+  const t = resolve(setup({ parks: ['cave', 'nord', 'stella'], event: 'temporale', hands: [['olmo'], [], []], planted: [['acero', 'tiglio', 'ginkgo'], [], []], milestones: [{ ombra: 'ability' }] })).state;
+  const less = stormSheet(viewFor(t, 0), [1, 0], null).body;
+  for (const x of ['要付1份代价', '弃1张手牌</b>', '扣1分</b>']) expect(less).toContain(x);
   const rs = createRuleset();
   expect(tipText(rs, 'attr', 'pioniere')).toBe('先锋能力“快速恢复”：用完技能后，可以不再种树，改为抽1张牌');
   for (const a of ATTRIBUTES) expect(tipText(rs, 'attr', a)).not.toMatch(/undefined|\{/);

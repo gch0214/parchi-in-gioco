@@ -161,6 +161,7 @@ dialog::backdrop{background:#0b2418a6}
 .pickone{display:flex;flex-direction:column;gap:2px;text-align:left;padding:10px;min-height:64px;border:2px solid var(--c);border-radius:10px;background:#fff;line-height:1.35}
 .pickone.picked{background:var(--sun);border-color:var(--ink)}.pickone:disabled{opacity:.5;border-style:dashed}
 .ms .note{margin-top:6px;padding:4px 10px}
+#rule-parts th[scope=row],#rule-parts td:nth-child(2){white-space:nowrap}
 table{border-collapse:collapse;width:100%;font-size:16px}
 td,th{padding:8px 6px;text-align:left;vertical-align:top}th[scope=row]{font-weight:600}
 tbody tr{border-top:1px solid var(--line)}
@@ -190,14 +191,31 @@ summary{min-height:44px;display:flex;align-items:center;cursor:pointer;text-deco
 .offer{display:grid;gap:2px}.offer small{text-align:center;font-size:14px}
 
 /* ---------- 规则书 ---------- */
-.book>header{text-align:center;background:var(--ground);color:#fff;border-radius:12px;padding:20px}.book>header h2{font-size:30px}
-.toc{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin:14px 0}
-.toc button{min-height:44px;text-align:left;border:1px solid var(--line);border-radius:8px;background:var(--tint);padding:4px 12px}
-.book section>h3{font-size:22px;margin:26px 0 8px;padding-bottom:4px;border-bottom:3px solid var(--sun)}
-.book h4{font-size:17px;margin:16px 0 4px}.book p,.book li,.book dd{margin-bottom:6px}.book ul,.book ol{padding-left:24px;margin:6px 0}
+.reader{min-height:100%;background:#fff;padding-top:var(--st)}
+.reader>header{position:sticky;top:0;z-index:2;background:var(--deep);display:flex;justify-content:space-between;gap:8px;padding:8px max(12px,calc((100% - 1080px)/2))}.reader a.btn{display:inline-flex;align-items:center;text-decoration:none;color:inherit}
+.reader .book{max-width:1080px;margin:auto;padding:16px 16px calc(48px + var(--sb))}.reader section{scroll-margin-top:70px}
+.cover{background:var(--ground);color:#fff;border-radius:12px;overflow:hidden;text-align:center}.cover .scene{height:clamp(120px,24vw,230px)}.cover>div{padding:16px 20px 20px}
+.cover h2{font-size:clamp(34px,6vw,54px);line-height:1.15}.cover .kind{font-size:22px;font-weight:600;color:var(--sun);margin:2px 0 8px}
+.toc{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin:16px 0}.toc h3{grid-column:1/-1;font-size:18px}
+.toc button{min-height:44px;text-align:left;border:1px solid var(--line);border-radius:8px;background:var(--tint);padding:4px 10px}.toc b{display:inline-block;min-width:24px;color:var(--ground)}
+.book section>h3{display:flex;align-items:center;gap:10px;font-size:23px;margin:32px 0 10px;padding-bottom:6px;border-bottom:3px solid var(--sun)}
+.book section>h3 b{flex:none;width:34px;height:34px;border-radius:50%;background:var(--ground);color:#fff;font-size:17px;display:grid;place-items:center}
+.book h4{font-size:17px;margin:18px 0 4px;color:var(--ground)}.book p,.book li,.book dd{margin-bottom:6px}.book ul,.book ol{padding-left:24px;margin:6px 0}
 .book .chips{margin:4px 0}.book small{color:var(--soft);font-weight:400;font-size:14px}
-.book dt{font-weight:600;margin-top:10px}
+.book dt{font-weight:600;margin-top:10px}.book thead th{background:var(--tint)}
 .book>footer{margin-top:24px;border-top:1px solid var(--line);padding-top:10px;font-size:14px;color:var(--soft)}
+.big-lead{font-size:19px;line-height:1.55}
+.book .points{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}.points li{background:var(--tint);border-radius:10px;padding:12px 14px;margin:0}.points b,.quick b{display:block;font-size:17px}
+.anatomy{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;margin:8px 0 14px}.anatomy ol{flex:1 1 260px}
+.pcard{width:176px;min-height:220px;border:2px solid var(--ground);border-radius:12px;padding:16px 12px;display:flex;flex-direction:column;gap:10px}.pcard>b{font-size:22px;line-height:1.1}.pcard i{color:var(--soft);font-size:14px}.pcard>span{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.pcard u{text-decoration:none;font-size:13px;font-weight:700;width:20px;height:20px;border-radius:50%;background:var(--sun);display:grid;place-items:center}.pskill{margin-top:auto;border-top:1px solid var(--line);padding-top:10px;font-weight:600}
+.layout{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:620px;text-align:center}.layout span{border:2px dashed #9db5a4;border-radius:8px;padding:14px 6px}.layout .wide{grid-column:span 2}.layout .mine{grid-column:1/-1;border-style:solid;border-color:var(--ground);background:var(--tint)}
+.book .flow{list-style:none;counter-reset:f;padding:0;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;text-align:center}.flow li{counter-increment:f;background:var(--ground);color:#fff;border-radius:8px;padding:8px 4px;margin:0;font-weight:600;font-size:15px}.flow li:before{content:counter(f);display:block;color:var(--sun)}
+.box{border:2px solid var(--line);border-radius:10px;padding:10px 14px}
+.book .quick{list-style:none;counter-reset:q;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}.quick li{counter-increment:q;background:var(--tint);border-radius:8px;padding:8px 12px;margin:0}.quick b:before{content:counter(q) ' ';color:var(--ground)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0 28px}.book .plain{list-style:none;padding:0}
+.form{border:1px solid var(--ink);margin-top:12px}.form th,.form td{border:1px solid var(--ink)}.form td{min-width:52px}.board-form td{min-width:150px}.board-form th small{display:block}.board-form thead small{display:inline}.fill{display:block;height:22px}.dots{white-space:nowrap}.score-form td{height:32px}.score-form .tall td{height:72px}
+@media(max-width:599px){.book .flow{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .ways{display:flex;gap:36px;margin:12px 0}.ways figure{display:flex;align-items:center;gap:12px}.ways .back.h{width:64px;height:44px}.ways .back.v{width:44px;height:64px}
 #print{display:none}
 
@@ -264,10 +282,15 @@ dialog{width:min(640px,calc(100vw - 32px));border-radius:14px;margin:auto}dialog
 }
 
 @media print{
-@page{size:A4;margin:14mm}
-body{background:#fff;font-size:10.500pt}#app,dialog,#toasts{display:none!important}#print{display:block}
-.toc{display:none}.book section{break-inside:auto}.book h3,.book h4{break-after:avoid}.book tr,.book li,.book dt{break-inside:avoid}.book dt{break-after:avoid}.book dd{break-inside:avoid}
-.book,.chip,.back,.book>header{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-.book section>h3{font-size:15pt;margin-top:16pt}.book h4{font-size:12pt}.book table{font-size:10pt}td,th{padding:4px 6px}.book section:has(table) td,.book section:has(table) th{padding-block:3px}
-#print .scroll{overflow:visible}
+@page{size:A4;margin:15mm 15mm 17mm;@bottom-center{content:counter(page);font-size:9pt;color:#4d5d53}}
+@page:first{margin:0;@bottom-center{content:none}}
+html,body{height:auto}body{background:#fff;font-size:10.500pt}#app,dialog,#toasts{display:none!important}#print{display:block}
+.book,.book *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.cover{height:296mm;border-radius:0;display:flex;flex-direction:column;break-after:page}.cover .scene{height:150mm}.cover>div{flex:1;display:flex;flex-direction:column;justify-content:center;gap:4mm;font-size:13pt}.cover h2{font-size:46pt}.cover .kind{font-size:22pt;margin:0 0 10mm}
+.toc{grid-template-columns:1fr 1fr;gap:0 10mm;margin:0 0 6mm}.toc h3{font-size:16pt;margin-bottom:2mm}.toc button{min-height:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;padding:1.5mm 0}
+.book h3,.book h4,.book dt{break-after:avoid}.book tr,.book li,.book dt,.book dd,.anatomy,.layout,.ways,.flow,.box{break-inside:avoid}
+.book section>h3{font-size:16pt;margin-top:9mm}.book h4{font-size:12pt}.book table{font-size:10pt}.big-lead{font-size:12pt}.book small{font-size:9pt}
+td,th{padding:1.4mm 2mm}#rule-plants br{display:none}#rule-plants small{margin-left:2mm}#rule-plants,#rule-quick,#rule-sheets{break-before:page}#rule-plants>h3,#rule-quick>h3,#rule-sheets>h3{margin-top:0}
+#rule-quick .cols{grid-template-columns:1fr 1fr}#rule-quick .quick{grid-template-columns:repeat(3,1fr)}#rule-sheets .form td{height:9mm}#rule-sheets .tall td{height:26mm}#rule-sheets .board-form td{height:auto}
+.scroll{overflow:visible}.book>footer{font-size:9pt}
 }

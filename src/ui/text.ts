@@ -1,3 +1,4 @@
+import { stormCosts } from '../engine/legal.ts';
 import type { Attribute, CardId, EventEffect, GameEvent, MilestoneStatus, PlayerId, PlayerView, Ruleset, SkillId } from '../engine/index.ts';
 
 export const ATTR: Record<Attribute, { zh: string; it: string }> = {
@@ -26,16 +27,16 @@ export function perkText(rs: Ruleset, a: Attribute): { zh: string; text: string 
 export function tipText(rs: Ruleset, kind: string, id: string): string {
   if (kind === 'skill') return `${skillText(rs, id as SkillId).zh}：${skillText(rs, id as SkillId).text}`;
   if (kind === 'park') return `专属技能（整局一次）：${rs.parks[id]!.ability}`;
-  if (kind === 'shield') return '浓荫庇护生效中：别人不能移栽这座公园的任何植物';
+  if (kind === 'shield') return '浓荫庇护生效中：别人不能移栽这座公园的任何植物，暴风雨也少付代价';
   const a = id as Attribute;
   return `${ATTR[a].zh}能力“${perkText(rs, a).zh}”：${perkText(rs, a).text}`;
 }
 
-export const STATUS: Record<MilestoneStatus, string> = { none: '未占领', points: '已拿分', active: '能力生效', paused: '能力暂停' };
+export const STATUS: Record<MilestoneStatus, string> = { none: '未占领', points: '已拿分', active: '能力生效', paused: '能力暂停', spent: '能力已用完' };
 
 /** 能力发挥作用时的简短提示。 */
 const PERK_NOTE: Record<Attribute, string> = {
-  bosco: '多抽一张', acqua: '多换了一张', ombra: '不能被移栽', ornamento: '完成第二次交易', pioniere: '改为抽一张牌', habitat: '比较时数量加1',
+  bosco: '多抽一张', acqua: '多换了一张', ombra: '暴风雨少付代价', ornamento: '完成第二次交易', pioniere: '改为抽一张牌', habitat: '比较时数量加1',
 };
 
 export function effectText(e: EventEffect): string {
@@ -50,6 +51,12 @@ export function effectText(e: EventEffect): string {
     }
   };
   return main() + extra;
+}
+
+/** 对真人来说的事件效果：有“浓荫庇护”时，暴风雨要付的份数较少。 */
+export function myEffect(v: PlayerView): EventEffect | undefined {
+  const e = v.ruleset.events[v.currentEvent]?.effect;
+  return e?.type === 'storm' ? { ...e, costs: stormCosts(v.ruleset, v.players[v.me]!, e.costs) } : e;
 }
 
 /** 每轮开始的事件卡片：这轮你要做什么。 */
@@ -110,7 +117,6 @@ export function eventText(v: PlayerView, e: GameEvent): string | null {
     case 'draw_failed': return `牌堆和弃牌堆都空了，${n(e.player)}没有抽到牌`;
     case 'deck_reshuffled': return `牌堆用尽，弃牌堆${e.cards}张洗匀重用`;
     case 'exchanged': return `${n(e.player)}用${cs(e.give)}换走${e.with === 'nursery' ? '苗圃' : '弃牌堆'}的${cs(e.take)}`;
-    case 'swapped_planted': return `${n(e.player)}把刚种下的${c(e.give)}换成苗圃的${c(e.take)}`;
     case 'nursery_refreshed': return `${n(e.player)}弃掉苗圃的${cs(e.cards)}，重新翻开三张`;
     case 'commit_started': return '交易结束，开始扣牌';
     case 'placed': return e.card ? null : `${n(e.player)}${e.use === 'plant' ? '横放扣下一张，准备种植' : '竖放扣下一张，准备用技能'}`;
@@ -123,7 +129,7 @@ export function eventText(v: PlayerView, e: GameEvent): string | null {
     case 'trapianto_declared': return `${n(e.player)}想用移栽，以${c(e.own)}换${n(e.to)}的${c(e.theirs)}`;
     case 'trapianto_done': return `${n(e.player)}用移栽换走了${n(e.to)}的${c(e.theirs)}，留下${c(e.own)}`;
     case 'blocked': return `${n(e.player)}${e.by === 'protezione' ? '用庇护' : '用专属技能'}${e.what === 'trapianto' ? '抵消了移栽' : '免除了暴风雨'}${e.gained ? `，得到${c(e.gained)}` : ''}`;
-    case 'points': return `${n(e.player)}${e.points > 0 ? '得' : '扣'}${Math.abs(e.points)}分${e.reason === 'ability' ? '（专属技能）' : ''}`;
+    case 'points': return `${n(e.player)}${e.points > 0 ? '得' : '扣'}${Math.abs(e.points)}分${e.reason === 'ability' ? '（专属技能）' : e.reason === 'perk' ? '（城市名片）' : ''}`;
     case 'discarded': return `${n(e.player)}弃掉${cs(e.cards)}`;
     case 'storm_paid': {
       const parts = [...(e.cards.length ? [`弃掉${cs(e.cards)}`] : []), ...(e.points ? [`扣${e.points}分`] : [])];

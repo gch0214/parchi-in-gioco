@@ -1,16 +1,16 @@
 import './style.css';
-import { canTransplant, createRuleset, sameAction, type Action, type CardId, type PlayerView } from '../engine/index.ts';
+import { activePerk, canTransplant, createRuleset, sameAction, type Action, type CardId, type PlayerView } from '../engine/index.ts';
 import { askMore, goalsDone, morePlants } from './hints.ts';
 import { SCENE } from './icons.ts';
 import { card, renderGame, tutorBar, type Button, type TutorTip } from './render.ts';
-import { chip, rulebook } from './rulebook.ts';
+import { chip, rulebook, rulesPage } from './rulebook.ts';
 import { complete, toggle, tokensOf, type Selection } from './select.ts';
 import { ME, Session, type GameSetup, type Saved, type Table } from './session.ts';
 import {
   ABOUT, boardSheet, cardSheet, eventSheet, groupOf, helpSheet, lessonSheet, listSheet, logSheet, milestoneSheet, pickSheet, resultSheet, roundSheet, seatSheet, sheetHtml, skipMilestoneSheet, stormSheet,
   type SheetView,
 } from './sheets.ts';
-import { ATTR, eventReminder, perkText, playerName, skillText, tipText, USE } from './text.ts';
+import { ATTR, eventReminder, myEffect, perkText, playerName, skillText, tipText, USE } from './text.ts';
 import { Tutorial } from './tutorial.ts';
 import { BUILD, CURRENT, versionList } from './versions.ts';
 
@@ -20,7 +20,7 @@ const printArea = document.getElementById('print')!;
 const dlg = document.getElementById('dlg') as HTMLDialogElement;
 const SPEEDS = [['慢速', 1700], ['正常', 1000], ['快速', 130]] as const;
 const FAST = 2;
-const KEY = 'parchi:v6';
+const KEY = 'parchi:v8';
 
 interface Sheet { view: () => SheetView; sel?: Selection }
 
@@ -75,13 +75,14 @@ function renderStart(): void {
     <section class="release"><p><b>当前版本 ${CURRENT.id}</b>　${CURRENT.title}<br><small>提交号 ${BUILD} · ${CURRENT.date}</small></p><button class="btn" data-act="versions">更新记录</button></section>
     ${load('game') ? '<button class="btn primary wide" data-act="resume">继续上一局</button>' : ''}
     <section class="lead${fresh ? ' fresh' : ''}"><div><h2>${fresh ? '第一次玩？先走一遍教程' : '新手教程'}</h2><p>边玩边学，约5分钟。随时可以退出。</p></div><button class="btn${fresh ? ' primary' : ''}" data-act="tutorial">${load('tut') ? '继续教程' : '新手教程'}</button></section>
+    <section class="lead"><div><h2>规则书</h2><p>完整规则，线上和线下通用，末尾附里程碑板和计分表。</p></div><button class="btn" data-act="rules">打开规则书</button></section>
     <form id="setup">
       <fieldset><legend>总人数（含你）</legend>${Array.from({ length: max - min + 1 }, (_, i) => radio('playerCount', String(min + i), `${min + i}人`)).join('')}</fieldset>
       <fieldset><legend>电脑难度</legend>${radio('style', 'easy', '轻松')}${radio('style', 'full', '普通')}</fieldset>
       <fieldset class="parks"><legend>你的公园</legend>${radio('park', '', '<b>随机分配</b>')}${Object.values(rs.parks).map((p) =>
         radio('park', p.id, `<b>${p.name}</b> ${p.role}<span class="chips">${p.goals.map((g) => chip(g)).join('')}</span><small>${p.ability}</small>`)).join('')}</fieldset>
       <details><summary>指定种子</summary><label class="seed" for="seed">同一种子、同样设置，牌序相同；留空则随机<input id="seed" name="seed" value="" autocomplete="off" maxlength="40"></label></details>
-      <div class="btns"><button class="btn primary" type="submit">开始游戏</button><button class="btn" type="button" data-act="rules">规则书</button><button class="btn" type="button" data-act="about">关于</button></div>
+      <div class="btns"><button class="btn primary" type="submit">开始游戏</button><button class="btn" type="button" data-act="about">关于</button></div>
     </form></div></div>`;
 }
 
@@ -126,6 +127,7 @@ function toStart(): void {
   table = null;
   save('active', null);
   closeSheet();
+  if (location.hash === '#rules') location.hash = '';
   renderStart();
 }
 
@@ -358,7 +360,7 @@ function dock(): { prompt: string; buttons: Button[]; active: boolean } {
     if (me.ready) return { prompt: v.next ? '所有人都扣好了，准备亮牌' : me.placed.length ? `已扣好，等其他人。${thinking}` : `你没有手牌，跳过。${thinking}`, active: false, buttons: legal.map((a) => button(a, '撤回')) };
     const free = morePlants(v);
     const e = v.ruleset.events[v.currentEvent]!;
-    const note = remindOn && !tutorial() && eventReminder(e.effect, 'commit');
+    const note = remindOn && !tutorial() && eventReminder(myEffect(v), 'commit');
     return {
       active: true,
       prompt: me.placed.length === 0 ? `扣牌：点一张手牌，横放种植，竖放用技能${note ? `。${note}` : ''}` : free > 0 ? (e.effect.type === 'extra_plant' ? `今天是${e.zh}，还可以再种一棵` : `还可以再种${free}棵`) : '确认后，所有人扣好之前仍可撤回',
@@ -412,7 +414,7 @@ function skillCost(v: PlayerView, id: CardId): string {
   const { skill } = v.ruleset.cards[id]!;
   const name = skillText(v.ruleset, skill).zh;
   const left = v.hand.length - 1;
-  const draw = v.players[ME]!.milestones.pioniere === 'ability' ? '也可以不种，改为抽一张牌。' : '';
+  const draw = activePerk(v.ruleset, v.players[ME]!, 'draw_after_skill') ? '也可以不种，改为抽一张牌。' : '';
   if (left < 1) return `竖放后，亮牌时发动${name}，这张牌弃掉。你没有别的手牌，不能再种一棵。${draw && skill !== 'scambio' ? '可以抽一张牌。' : ''}`;
   return `竖放后，亮牌时发动${name}，这张牌弃掉。${name}＋${skill === 'scambio' ? '' : '再'}种一棵，手牌剩${left - 1}张。${draw}`;
 }
@@ -520,9 +522,18 @@ function dismiss(): void {
   }
 }
 
+/** 在首页打开整页规则书；对局中用弹层，不离开牌桌。 */
 function openRules(): void {
+  if (!table) { location.hash = 'rules'; return showRules(); }
   openSheet({ view: () => ({ title: '规则书', body: rulebook(createRuleset()), buttons: [{ label: '打印或存为PDF', act: 'print', primary: true }, { label: '关闭', act: 'close' }], wide: true }) });
 }
+
+function showRules(): void {
+  app.innerHTML = rulesPage(createRuleset());
+  window.scrollTo(0, 0);
+}
+
+function fillPrint(): void { printArea.innerHTML = rulebook(createRuleset()); }
 
 // ---------- 事件 ----------
 
@@ -553,7 +564,7 @@ document.addEventListener('click', (ev) => {
     case 'versions': return openSheet({ view: () => ({ title: '更新记录', body: versionList(), buttons: [{ label: '关闭', act: 'close', primary: true }], wide: true }) });
     case 'about': return openSheet({ view: () => ({ ...ABOUT, body: `${ABOUT.body}<p>版本 ${CURRENT.id}，提交号 ${BUILD}</p>` }) });
     case 'rules': return openRules();
-    case 'print': printArea.innerHTML = rulebook(createRuleset()); return window.print();
+    case 'print': fillPrint(); return window.print();
     case 'toc': return document.getElementById(`rule-${a}`)?.scrollIntoView({ block: 'start' });
     case 'tip': return showTip(tipText(createRuleset(), a, b));
     case 'help': return openSheet({ view: () => helpSheet(createRuleset()) });
@@ -666,5 +677,11 @@ document.addEventListener('submit', (ev) => {
 
 // 刷新或切回来时，直接回到原来的地方
 const active = load('active');
-if (active === 'tut') begin(new Tutorial(Number(load('tut') ?? 0)));
+addEventListener('beforeprint', fillPrint);
+addEventListener('hashchange', () => {
+  if (table) return;
+  if (location.hash === '#rules') showRules(); else renderStart();
+});
+if (location.hash === '#rules') showRules();
+else if (active === 'tut') begin(new Tutorial(Number(load('tut') ?? 0)));
 else if (active !== 'game' || !resume()) renderStart();

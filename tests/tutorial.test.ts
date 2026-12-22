@@ -2,24 +2,24 @@ import { expect, test } from 'vitest';
 import { sameAction, scoreOf } from '../src/engine/index.ts';
 import { SCRIPT, Tutorial, TUTORIAL_STEPS } from '../src/ui/tutorial.ts';
 
-test('教程走完整局：每个规定动作都合法，最终正好11分', () => {
+test('教程走完整局：每个规定动作都合法，最终正好12分', () => {
   const t = new Tutorial();
   const facts: Record<string, unknown> = {};
   while (!t.finished) {
     const b = t.beat!;
     if (b.kind === 'do') expect(t.legal.some((a) => sameAction(a, b.action)), `${b.step} ${b.title}`).toBe(true);
     if (b.kind === 'say' && b.step === 3) facts.drew = t.view.hand.at(-1);
-    if (b.kind === 'say' && b.step === 7) facts.first = t.view.players.map((p) => p.eventPoints);
-    if (b.kind === 'say' && b.step === 11) facts.second = t.view.players.map((p) => p.eventPoints);
+    if (b.kind === 'say' && b.step === 6) facts.first = t.view.players.map((p) => p.eventPoints);
+    if (b.kind === 'say' && b.title === '比较数量') facts.second = t.view.players.map((p) => p.eventPoints);
     t.next();
   }
   expect(facts).toEqual({ drew: 'ippocastano#1', first: [2, 0, 0], second: [4, 0, 0] });
   expect(t.over).toBe(true);
   const me = t.view.players[0]!;
   const s = scoreOf(t.view.ruleset, me, me.handCount);
-  expect(s).toMatchObject({ planted: 3, milestones: 0, events: 4, hand: 1, total: 11 });
-  expect(s.goals.map((g) => [g.attribute, g.points])).toEqual([['bosco', 2], ['habitat', 1]]);
-  expect(me.milestones).toEqual({ bosco: 'ability', habitat: 'ability' });
+  expect(s).toMatchObject({ planted: 3, milestones: 0, events: 4, hand: 1, total: 12 });
+  expect(s.goals.map((g) => [g.attribute, g.points])).toEqual([['bosco', 1], ['habitat', 3]]);
+  expect(me.milestones).toEqual({ habitat: 'ability' });
   expect(t.view.players.slice(1).every((p) => Object.keys(p.milestones).length === 0)).toBe(true);
   expect(t.result!.winners).toEqual([0]);
 });

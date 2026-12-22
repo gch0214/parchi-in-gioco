@@ -11,8 +11,7 @@
   "points_per_plant": 1,
   "goal_points": {
     "2": 1,
-    "3": 2,
-    "4": 4
+    "3": 3
   },
   "milestone_enabled": true,
   "milestone_slots": {
@@ -22,9 +21,9 @@
     "6": 2
   },
   "milestones_per_round": 1,
-  "milestone_ability_threshold": 2,
-  "milestone_points_threshold": 3,
-  "milestone_points": 3,
+  "milestone_ability_threshold": 3,
+  "milestone_points_threshold": 4,
+  "milestone_points": 2,
   "milestone_points_own_goals": true,
   "hand_cards_per_point": 2
 }

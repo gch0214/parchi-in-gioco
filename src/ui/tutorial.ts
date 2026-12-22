@@ -19,14 +19,14 @@ export function tutorialOptions(): NewGameOptions {
     playerCount: 3, seed: 'tutorial', parks: ['nord', 'portello', 'sempione'],
     ruleset: createRuleset({ config: { rounds: 2 } }),
     stacked: {
-      startPlayer: PORTELLO, events: ['migrazione', 'ondata_di_calore'],
+      startPlayer: PORTELLO, events: ['migrazione', 'foliage'],
       deck: [
         // 起始手牌：每人轮流一张
-        'farnia#1', 'betulla#1', 'platano#2', 'platano#1', 'olmo#1', 'frassino#2', 'pioppo_bianco#1', 'frassino#1', 'robinia#2',
+        'farnia#1', 'betulla#1', 'platano#2', 'platano#1', 'olmo#1', 'frassino#2', 'pioppo_bianco#1', 'frassino#1', 'acero#2',
         'acero#1', 'carpino#1', 'taxodio#1', // 苗圃
         'cedro#1', 'salice#1', 'ippocastano#1', // 第一轮抽牌，从 Portello 开始
-        'ginkgo#1', 'tiglio#1', 'robinia#1', 'carpino#2', // 第二轮，从 Sempione 开始；玩家的森林能力多抽一张
-        'pino_nero#1', 'frassino#3', 'ciliegio#1', 'ontano#1',
+        'ginkgo#1', 'tiglio#1', 'carpino#2', // 第二轮，从 Sempione 开始
+        'pino_nero#1', 'frassino#3', // 补苗圃，庇护后抽牌
       ],
     },
   };
@@ -36,7 +36,7 @@ const auto = (player: PlayerId, ...actions: Action[]): Beat[] => actions.map((ac
 const advance = auto(SYSTEM, { type: 'advance' });
 
 export const SCRIPT: readonly Beat[] = [
-  { kind: 'say', step: 1, title: '认识公园', focus: '.own', text: '你扮演 Parco Nord，目标是森林和生态栖息（简称“栖息”）。每个目标有2个得1分，3个得2分，4个得4分。' },
+  { kind: 'say', step: 1, title: '认识公园', focus: '.own', text: '你扮演 Parco Nord，目标是森林和生态栖息（简称“栖息”）。每个目标有2个得1分，有3个得3分。' },
   { kind: 'do', step: 2, title: '开局种植', focus: '[data-card="farnia#1"]', action: { type: 'open', cards: ['farnia#1'] },
     text: '每张植物有两种属性，欧洲栎正好是你要的森林和栖息。点它，再点“种下”。' },
   ...auto(PORTELLO, { type: 'open', cards: ['betulla#1'] }),
@@ -60,14 +60,11 @@ export const SCRIPT: readonly Beat[] = [
     text: '确认之前可以收回重选。点“确认扣牌”，大家一起亮牌。' },
   ...advance,
 
-  { kind: 'do', step: 6, title: '里程碑', focus: '[data-act="tok|m:bosco:ability"]', action: { type: 'milestone', attribute: 'bosco', choice: 'ability' },
-    text: '森林和栖息都到了2个，但每轮只能占一个里程碑，名额也有限。先占森林、拿能力；如果等到3个，可以改拿3分。' },
   ...advance,
-  { kind: 'say', step: 7, title: '结算事件', focus: '.own .score', text: '你有2个栖息，是最多的，得2分。' },
+  { kind: 'say', step: 6, title: '结算事件', focus: '.own .score', text: '你有2个栖息，是最多的，得2分。结算之前本来可以占里程碑，但要有3个同样的属性，现在还没有人够。' },
   ...advance,
 
-  { kind: 'do', step: 8, title: '第二轮：高温预警', focus: '[data-card="robinia#1"]', action: { type: 'discard', cards: ['robinia#1'] },
-    text: '这轮比遮荫。森林能力让你多抽了一张，现在要弃一张：选刺槐，留下椴树。' },
+  { kind: 'say', step: 7, title: '第二轮：观赏秋色', focus: '.event', text: '这轮比森林：你有2个，Sempione 有1个。你抽到了椴树。' },
   ...auto(SEMPIONE, { type: 'trade_done' }),
   { kind: 'say', step: 8, title: '苗圃', focus: '.nursery', text: '轮到你交易时，还可以用一张手牌换苗圃里的一张，每轮一次。这次先不换，也不喊价。' },
   { kind: 'do', step: 8, title: '苗圃', focus: '[data-act="ask-done"]', action: { type: 'trade_done' }, text: '点“结束交易”，进入扣牌。' },
@@ -76,21 +73,21 @@ export const SCRIPT: readonly Beat[] = [
   { kind: 'do', step: 9, title: '使用技能：竖放', focus: '[data-card="tiglio#1"]', action: { type: 'place', card: 'tiglio#1', use: 'skill' },
     text: '椴树的技能是育苗：从苗圃取一张直接种下。点椴树，选“竖放·技能”。' },
   ...auto(PORTELLO, { type: 'place', card: 'pioppo_bianco#1', use: 'skill' }, { type: 'ready' }),
-  ...auto(SEMPIONE, { type: 'place', card: 'robinia#2', use: 'plant' }, { type: 'ready' }),
+  ...auto(SEMPIONE, { type: 'place', card: 'acero#2', use: 'plant' }, { type: 'ready' }),
   { kind: 'do', step: 9, title: '使用技能：竖放', focus: '[data-act="ready"]', action: { type: 'ready' }, text: 'Portello 也竖放了一张，说明它要用技能。点“确认扣牌”。' },
   ...advance,
-  { kind: 'do', step: 9, title: '育苗', focus: '[data-card="acero#1"]', action: { type: 'skill', skill: 'propagazione', take: 'acero#1' },
-    text: '选欧洲槭种下，你的森林就有3个了。' },
+  { kind: 'do', step: 9, title: '育苗', focus: '[data-card="taxodio#1"]', action: { type: 'skill', skill: 'propagazione', take: 'taxodio#1' },
+    text: '选落羽杉种下，你的栖息就有3个了，目标从1分升到3分。' },
   { kind: 'do', step: 9, title: '还可以再种一棵', focus: '.sheet-foot [data-act^="do|"]', action: { type: 'skip_plant' },
     text: '用完技能，还可以从手里再种一棵。但手牌用掉不会补，七叶树马上有用，这次点“不种了”。' },
   ...auto(PORTELLO, { type: 'skill', skill: 'trapianto', own: 'betulla#1', target: NORD, theirs: 'farnia#1' }),
   { kind: 'do', step: 10, title: '庇护', focus: '.sheet-foot .primary:enabled', action: { type: 'respond', with: 'protezione', card: 'ippocastano#1' },
     text: 'Portello 用刚换走的白杨发动移栽，要拿桦树换你的欧洲栎。打出七叶树抵消，再抽一张牌。' },
   ...auto(PORTELLO, { type: 'skip_plant' }),
-  { kind: 'do', step: 10, title: '第二次占领', focus: '[data-act="tok|m:habitat:ability"]', action: { type: 'milestone', attribute: 'habitat', choice: 'ability' },
-    text: '每轮都有一次占领机会，这轮占栖息、拿能力。它让你在事件比较时多算1个，马上就能用。' },
+  { kind: 'do', step: 11, title: '占领里程碑', focus: '[data-act="tok|m:habitat:ability"]', action: { type: 'milestone', attribute: 'habitat', choice: 'ability' },
+    text: '栖息有3个，可以占里程碑拿能力；等到4个可以改拿2分，但名额有限，可能被抢走。这次拿能力：事件比较时多算1个，马上就能用。' },
   ...advance,
-  { kind: 'say', step: 11, title: '比较数量', focus: '.own .score', text: '你和 Sempione 都有1个遮荫，但栖息能力让你多算1个，所以你单独得2分。如果并列最多，并列的人都得2分。' },
+  { kind: 'say', step: 11, title: '比较数量', focus: '.own .score', text: '你和 Sempione 都有2个森林，但栖息能力让你多算1个，所以你单独得2分。如果并列最多，并列的人都得2分。' },
   ...advance,
   { kind: 'say', step: 12, title: '计分', focus: '.sheet', text: '正式游戏共六轮，剩余手牌每2张得1分。教程只玩两轮，来看看你的得分。' },
 ];

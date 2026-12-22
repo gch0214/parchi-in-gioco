@@ -108,12 +108,7 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
     // ----- 扣牌阶段 -----
     case 'place': {
       const rest = without(hand, a.card);
-      if (a.use === 'plant') {
-        const now = finish(ctx, [...planted, a.card], rest, slots - 1);
-        // 水岸能力：种下后还可以换成苗圃里的一张
-        const swap = activePerk(view.ruleset, { planted: [...planted, a.card], milestones: me.milestones }, 'swap_planted');
-        return swap ? Math.max(now, ...view.nursery.map((t) => finish(ctx, [...planted, t], rest, slots - 1) - 0.02)) : now;
-      }
+      if (a.use === 'plant') return finish(ctx, [...planted, a.card], rest, slots - 1);
       // 亮牌后局面会变，竖放要比横放有把握才划算
       return plannedSkill(ctx, a.card, planted, rest, slots - 1) - 0.15;
     }
@@ -121,8 +116,6 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       return positionValue(ctx, planted, hand);
 
     // ----- 技能与里程碑 -----
-    case 'swap_planted':
-      return a.swap ? positionValue(ctx, [...without(planted, a.swap.give), a.swap.take], hand) - 0.02 : positionValue(ctx, planted, hand);
     case 'skill':
       return skillValue(ctx, a, planted, hand);
     case 'skip_skill':

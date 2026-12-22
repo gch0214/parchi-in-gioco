@@ -95,7 +95,7 @@ test('Sempione：弃掉苗圃，重新翻开三张；整局一次；手牌不变
   expect(state.discard).toEqual(['salice#1', 'cedro#1', 'acero#1']);
   expect(state.players[0]!.hand).toEqual(['olmo#1']);
   expect(kinds(state)).not.toContain('refresh_nursery');
-  expect(allCards(state)).toHaveLength(60);
+  expect(allCards(state)).toHaveLength(66);
 });
 
 test('Montanelli：得事件积分时可额外加1分，整局一次', () => {

@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import {
   applyAction, ATTRIBUTES, createRuleset, gameResult, legalActions, newGame, nextInt, seedToState, SYSTEM, viewFor, waitingFor,
-  type Action, type GameState, type Ruleset, type RulesetOverrides, type SkillId,
+  type Action, type Attribute, type GameState, type Ruleset, type RulesetOverrides, type SkillId,
 } from '../src/engine/index.ts';
 import type { Style } from '../src/ai/index.ts';
 import { ATTR, eventText, skillText } from '../src/ui/text.ts';
@@ -23,8 +23,8 @@ const HELP = `用法：node sim/balance.ts <步骤> [选项]
   styles    第二步：四种电脑玩家对比（4人局）
   overall   第三、四步：整体平衡与逐项统计
   abc       移栽 A、B、C 三版对比（docs/spec-v0.6.md）
-  tune      里程碑四种规则下，各能力分别值多少分；用 --json 存成文件
-  milestones 里程碑 M1–M4 对比，--tunings 给出上一步的文件，--only 如 M1,M3；--json 文件已有的部分直接沿用，可中断后续跑
+  tune      各里程碑方案下，各能力分别值多少分；用 --json 存成文件
+  milestones 里程碑方案对比，--tunings 给出上一步的文件，--only 选方案；--json 文件已有的部分直接沿用，可中断后续跑
   toggles   第四步：开关对比，同一种子每次只关一项
 选项：--players 3,4,5,6  --games N  --seed 1  --workers N  --override '<JSON>'  --only 关键字（toggles 只跑部分项目）  --json 文件（另存原始统计）`;
 
@@ -141,6 +141,8 @@ const signed = (x: number): string => (Number.isFinite(x) ? `${x > 0 ? '+' : ''}
 const row = (...xs: (string | number)[]): string => `| ${xs.join(' | ')} |`;
 const head = (...xs: string[]): string => `${row(...xs)}\n|${xs.map(() => '---|').join('')}`;
 const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
+/** 关掉一项能力，连同它的终局加分。 */
+const noPerk = (a: Attribute): never => ({ type: 'none', ...('finalPoints' in createRuleset().abilities.milestones[a] && { finalPoints: 0 }) }) as never;
 const SKILL: Record<SkillId, string> = { protezione: '庇护', propagazione: '育苗', trapianto: '移栽', rigenerazione: '再生', scambio: '资源调配' };
 
 // ---------- 第二步 ----------
@@ -269,38 +271,13 @@ async function compare(rs: Ruleset, run: (job: { overrides: RulesetOverrides; pl
   console.log(out.join('\n'));
 }
 
-// ---------- 里程碑 M1–M4 ----------
+// ---------- 里程碑方案 ----------
 
-const M = (threshold: number, points: number): RulesetOverrides => ({ config: { milestone_points_threshold: threshold, milestone_points: points } });
-/** 能力加强的备选改法，都以 M4 为底；X 为五项合在一起。 */
-export function candidates(): Record<string, { zh: string; over: RulesetOverrides }> {
-  type Rules = NonNullable<NonNullable<RulesetOverrides['abilities']>['milestones']>;
-  const each: Record<string, [string, Rules]> = {
-    W: ['水岸：种下的牌可与苗圃互换', { acqua: { type: 'swap_planted' } as never }],
-    O: ['观赏：每轮首次成交得1分', { ornamento: { points: 1 } as never }],
-    S: ['遮荫：暴风雨少付1份', { ombra: { stormDiscount: 1 } as never }],
-    B: ['森林：多抽2张弃2张', { bosco: { cards: 2 } as never }],
-    P: ['先锋：每局最多用2次', { pioniere: { uses: 2 } as never }],
-  };
-  const out: Record<string, { zh: string; over: RulesetOverrides }> = {
-    N: { zh: '新方案', over: {
-      config: { ...M(4, 2).config, goal_points: { 2: 1, 3: 3 }, milestone_points_own_goals: false },
-      extraCopies: { ippocastano: 1, carpino: 1, robinia: 1, acero: 1, ontano: 1, ciliegio: 1 }, // 六种属性各加2
-      abilities: { milestones: { habitat: { uses: 2 }, ornamento: { points: 1, maxPoints: 2 }, acqua: { finalPoints: 1 }, bosco: { last: true, finalPoints: 1 }, ombra: { stormDiscount: 1 } } as never },
-    } },
-  };
-  // V6：自己目标的属性也能拿分，能力改为3个才能拿（少于3个暂停），其余同 N
-  out.V6 = { zh: '3个拿能力，4个拿2分', over: { ...out.N!.over, config: { ...out.N!.over.config, milestone_points_own_goals: true, milestone_ability_threshold: 3 } } };
-  for (const [k, [zh, milestones]] of [...Object.entries(each), ['X', ['推荐组合', Object.assign({}, ...Object.values(each).map((x) => x[1])) as Rules]] as [string, [string, Rules]]]) {
-    out[k] = { zh, over: { ...M(4, 2), abilities: { milestones } } };
-  }
-  return out;
-}
+/** 要对比的里程碑方案，写成对现行规则的改动。以前测过的 M1–M4、N、V6 等见 docs/balance-log.md，用当时的提交重跑。 */
 const MILESTONES: Record<string, { zh: string; over: RulesetOverrides }> = {
-  M1: { zh: '3个拿3分', over: M(3, 3) }, M2: { zh: '3个拿2分', over: M(3, 2) }, M3: { zh: '4个拿3分', over: M(4, 3) }, M4: { zh: '4个拿2分', over: M(4, 2) },
-  ...candidates(),
+  now: { zh: '现行规则', over: {} },
 };
-const picked = (only: string): string[] => Object.keys(MILESTONES).filter((m) => (only ? only.split(',').includes(m) : /^M\d$/.test(m)));
+const picked = (only: string): string[] => Object.keys(MILESTONES).filter((m) => !only || only.split(',').includes(m));
 
 /** 随机让一半能力不起作用，比较得分，得到各能力值多少分；各人数合并，再按剩余轮数整理成不减的曲线。 */
 async function tune(m: string, players: number[], games: number, seed: string, workers: number): Promise<Tuning> {
@@ -357,7 +334,7 @@ async function milestones(rs: Ruleset, run: (job: MJob) => Promise<Study>, raw: 
     }
     const perk = [];
     for (const [i, a] of ATTRIBUTES.entries()) {
-      const s = await run({ ...job, outcomes: true, overrides: { ...over, abilities: { milestones: { ...over.abilities?.milestones, [a]: { type: 'none' } as never } } } });
+      const s = await run({ ...job, outcomes: true, overrides: { ...over, abilities: { milestones: { ...over.abilities?.milestones, [a]: noPerk(a) } } } });
       let [users, on, off, gain] = [0, 0, 0, 0];
       free.log.used.forEach((u, k) => { if (u & (1 << (5 + i))) { users++; on += free.log.win[k]! / 60; off += s.log.win[k]! / 60; gain += free.log.score[k]! - s.log.score[k]!; } });
       perk.push({ users, win: (100 * (on - off)) / users, score: gain / users });
@@ -374,7 +351,7 @@ async function milestones(rs: Ruleset, run: (job: MJob) => Promise<Study>, raw: 
   const share = (s: Study, i?: number): number => count(s, 'ability', i) / (count(s, 'ability', i) + count(s, 'points', i));
   const mark = (x: number, lo: number, hi: number): string => (x < lo ? ' ↓' : x > hi ? ' ↑' : ' ✓');
   const total = 6 * (rs.config.milestone_slots[n] ?? 0);
-  const out = [`### 里程碑 M1–M4  ${n}人局  每版${games}局  种子${seed}\n`, '✓ 达标，↑ 偏高，↓ 偏低。\n',
+  const out = [`### 里程碑方案  ${n}人局  每版${games}局  种子${seed}\n`, '✓ 达标，↑ 偏高，↓ 偏低。\n',
     top(`打法对战（双方各${n / 2}人，前者胜率；分差）`),
     ...PLANS.map(([a, b], i) => line(`${PLAN[a]} 对 ${PLAN[b]}`, (x) => `${pct(x.duel[i]!.share)}${i ? '' : mark(x.duel[i]!.share, 0.45, 0.6)}（${signed(x.duel[i]!.gap)}）`)),
     '\n' + top('电脑自己决定时'),
@@ -402,7 +379,7 @@ async function toggles(rs: Ruleset, run: (job: { overrides: RulesetOverrides; pl
 
   const items: { key: string; name: string; bit: number; park?: string; over: RulesetOverrides }[] = [
     ...SKILL_IDS.map((k, i) => ({ key: `skill:${k}`, name: skillText(rs, k).zh, bit: i, over: off({ skills: { [k]: { enabled: false } } }) })),
-    ...ATTRIBUTES.map((a, i) => ({ key: `perk:${a}`, name: `${ATTR[a].zh} ${rs.abilities.milestones[a].zh}`, bit: 5 + i, over: off({ milestones: { [a]: { type: 'none' } as never } }) })),
+    ...ATTRIBUTES.map((a, i) => ({ key: `perk:${a}`, name: `${ATTR[a].zh} ${rs.abilities.milestones[a].zh}`, bit: 5 + i, over: off({ milestones: { [a]: noPerk(a) } }) })),
     ...Object.keys(rs.parks).map((p) => ({ key: `park:${p}`, name: `${rs.parks[p]!.name} 的专属技能`, bit: -1, park: p, over: off({ parks: { [p]: null as never } }) })),
     { key: 'gain', name: '庇护后抽一张牌', bit: 0, over: off({ skills: { protezione: { drawCards: 0 } } }) },
   ].filter((x) => keep(x.key));

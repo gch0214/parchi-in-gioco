@@ -62,7 +62,7 @@ export function placed(v: PlayerView, id: PlayerId): string {
 export function states(v: PlayerView, id: PlayerId, labels: boolean): string {
   const p = v.players[id]!;
   const goals = v.ruleset.parks[p.park]!.goals;
-  const mark = { none: '', points: '分', active: '能', paused: '停' };
+  const mark = { none: '', points: '分', active: '能', paused: '停', spent: '完' };
   return `<span class="states${labels ? ' wide' : ''}">${ATTRIBUTES.map((a) => {
     const st = milestoneStatus(v.ruleset, p, a);
     const n = countAttribute(v.ruleset, p.planted, a);

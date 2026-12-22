@@ -8,13 +8,15 @@ interface Holder {
   perkUses?: Readonly<Partial<Record<Attribute, number>>>;
 }
 
-export type MilestoneStatus = 'none' | 'points' | 'active' | 'paused';
+export type MilestoneStatus = 'none' | 'points' | 'active' | 'paused' | 'spent';
 
-/** 属性不足时能力暂停，恢复后自动生效，因此状态总是由当前数量推出。 */
+/** 属性不足时能力暂停，恢复后自动生效；有次数限制的用完为止。因此状态总是由当前数量推出。 */
 export function milestoneStatus(rs: Ruleset, p: Holder, a: Attribute): MilestoneStatus {
   const m = p.milestones[a];
   if (!m) return 'none';
   if (m === 'points') return 'points';
+  const rule = rs.abilities.milestones[a];
+  if ('uses' in rule && rule.uses > 0 && (p.perkUses?.[a] ?? 0) >= rule.uses) return 'spent';
   return countAttribute(rs, p.planted, a) >= rs.config.milestone_ability_threshold ? 'active' : 'paused';
 }
 
@@ -24,7 +26,6 @@ export function activePerk<T extends MilestoneRule['type']>(
 ): (Extract<MilestoneRule, { type: T }> & { attribute: Attribute }) | null {
   for (const a of Object.keys(p.milestones) as Attribute[]) {
     const rule = rs.abilities.milestones[a];
-    if ('uses' in rule && rule.uses > 0 && (p.perkUses?.[a] ?? 0) >= rule.uses) continue;
     if (rule.type === type && milestoneStatus(rs, p, a) === 'active') {
       return { ...(rule as Extract<MilestoneRule, { type: T }>), attribute: a };
     }
