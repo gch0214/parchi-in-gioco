@@ -1,12 +1,12 @@
 import {
-  canTrade, exchangeLimit, legalActions, milestoneOptions, plantable, sameAction, seatAt, SYSTEM, upcomingEvents,
+  canTrade, exchangeLimit, legalActions, milestoneOptions, plantable, sameAction, seatAt, stormCosts, SYSTEM, upcomingEvents,
 } from './legal.ts';
 import { activePerk, qualified, slotsLeft } from './milestones.ts';
 import { nextInt, seedToState, shuffled } from './rng.ts';
-import { createRuleset } from './ruleset.ts';
+import { ATTRIBUTES, createRuleset } from './ruleset.ts';
 import { countAttribute, countAttributeTypes } from './scoring.ts';
 import type {
-  Action, CardId, EventId, GameEvent, GameState, LogEntry, Offer, ParkId, PlayerId, PlayerState, Ruleset, StepResult,
+  Action, Attribute, CardId, EventId, GameEvent, GameState, LogEntry, Offer, ParkId, PlayerId, PlayerState, Ruleset, StepResult,
 } from './types.ts';
 
 export interface NewGameOptions {
@@ -38,7 +38,7 @@ export function newGame(opts: NewGameOptions): StepResult {
   if (eventDeck.length < config.rounds) throw new Error('事件牌不足');
 
   const players = (opts.parks ?? randomParks).map((park): PlayerState => ({
-    park, hand: [], planted: [], placed: [], eventPoints: 0, milestones: {}, milestonePoints: 0, abilityUsed: false, knownEvents: [], fresh: [],
+    park, hand: [], planted: [], placed: [], eventPoints: 0, milestones: {}, milestonePoints: 0, abilityUsed: false, skillDraws: 0, knownEvents: [], fresh: [],
     trades: 0, called: false, exchanged: false, extraPlants: 0, doneTrading: false, ready: false,
   }));
   for (let i = 0; i < config.starting_hand; i++) for (const p of players) p.hand.push(deck.pop()!);
@@ -265,17 +265,21 @@ function reveal(s: GameState, ev: GameEvent[]): void {
   s.phase = 'reveal';
   const seats = s.players.map((_, i) => seatAt(s, i));
   ev.push({ type: 'revealed', placements: seats.map((player) => ({ player, cards: s.players[player]!.placed.slice() })) });
+  const swaps: { player: PlayerId; cards: CardId[] }[] = [];
   for (const player of seats) {
     const p = s.players[player]!;
+    const cards = p.placed.flatMap((x) => (x.use === 'plant' ? [x.card] : []));
     for (const { card, use } of p.placed) {
       if (use !== 'plant') continue;
       p.planted.push(card);
       ev.push({ type: 'planted', player, card, from: 'hand' });
     }
     p.placed = p.placed.filter((x) => x.use === 'skill');
+    if (cards.length > 0 && activePerk(s.ruleset, p, 'swap_planted')) swaps.push({ player, cards });
   }
   s.skillQueue = seats.filter((i) => s.players[i]!.placed.length > 0);
-  nextSkill(s, ev);
+  if (swaps.length > 0 && s.nursery.length > 0) s.pending = { type: 'swap_planted', queue: swaps };
+  else nextSkill(s, ev);
 }
 
 function nextSkill(s: GameState, ev: GameEvent[]): void {
@@ -295,7 +299,9 @@ function nextSkill(s: GameState, ev: GameEvent[]): void {
 }
 
 function skillDraw(s: GameState, player: PlayerId): number {
-  return activePerk(s.ruleset, s.players[player]!, 'draw_after_skill')?.cards ?? 0;
+  const p = s.players[player]!;
+  const perk = activePerk(s.ruleset, p, 'draw_after_skill');
+  return perk && (perk.uses === 0 || p.skillDraws < perk.uses) ? perk.cards : 0;
 }
 
 /** 育苗、再生、移栽结算完毕：可再种一张手牌（先锋能力可改为抽牌），然后轮到下一位。 */
@@ -499,6 +505,19 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
       return;
 
     // ----- 技能结算 -----
+    case 'swap_planted':
+      if (p?.type !== 'swap_planted') break;
+      if (a.swap) {
+        const { give, take } = a.swap;
+        move(me.planted, s.nursery, give);
+        move(s.nursery, me.planted, take);
+        ev.push({ type: 'perk', player, attribute: activePerkOf(s, 'swap_planted') }, { type: 'swapped_planted', player, give, take });
+      }
+      p.queue.shift();
+      if (p.queue.length > 0) return;
+      s.pending = null;
+      return nextSkill(s, ev);
+
     case 'skill': {
       if (p?.type !== 'skill') break;
       ev.push({ type: 'skill_used', player, skill: a.skill, card: p.card });
@@ -548,6 +567,7 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
       if (p?.type !== 'after_skill' && p?.type !== 'must_plant') break;
       s.pending = null;
       const perk = activePerk(s.ruleset, me, 'draw_after_skill')!;
+      me.skillDraws++;
       if (drawToHand(s, player, p.draw, ev) > 0) ev.push({ type: 'perk', player, attribute: perk.attribute });
       return nextSkill(s, ev);
     }
@@ -569,6 +589,11 @@ function perform(s: GameState, player: PlayerId, a: Action, ev: GameEvent[]): vo
     }
   }
   throw new Error(`动作与状态不符：${a.type}`);
+}
+
+/** 换走一张后能力可能当即暂停，所以按类型找属性。 */
+function activePerkOf(s: GameState, type: 'swap_planted'): Attribute {
+  return ATTRIBUTES.find((x) => s.ruleset.abilities.milestones[x].type === type)!;
 }
 
 function markAbility(s: GameState, player: PlayerId, ev: GameEvent[]): void {
@@ -624,7 +649,10 @@ function completeTrade(s: GameState, from: PlayerId, give: CardId, offer: Offer,
   for (const player of [from, to]) {
     const p = s.players[player]!;
     p.trades++;
-    if (p.trades > s.ruleset.config.trades_per_round) ev.push({ type: 'perk', player, attribute: activePerk(s.ruleset, p, 'trades')!.attribute });
+    const perk = activePerk(s.ruleset, p, 'trades');
+    const points = p.trades === 1 ? perk?.points ?? 0 : 0;
+    if (perk && (points > 0 || p.trades > s.ruleset.config.trades_per_round)) ev.push({ type: 'perk', player, attribute: perk.attribute });
+    if (points > 0) addPoints(s, player, points, 'ability', ev);
   }
   // 回合未到或正在进行的玩家，可以在自己的回合里发动
   const other = s.players[to]!;
@@ -680,7 +708,9 @@ function chooseStorm(s: GameState, player: PlayerId, choice: { discard: CardId[]
       continue;
     }
     for (const card of c.discard) move(me.hand, s.discard, card);
-    const points = e.options.includes('lose_1_point') ? e.costs - c.discard.length : 0;
+    const points = e.options.includes('lose_1_point') ? stormCosts(s.ruleset, me, e.costs) - c.discard.length : 0;
+    const perk = stormCosts(s.ruleset, me, e.costs) < e.costs ? activePerk(s.ruleset, me, 'shelter') : null;
+    if (perk) ev.push({ type: 'perk', player: who, attribute: perk.attribute });
     me.eventPoints -= points; // 可以为负
     ev.push({ type: 'storm_paid', player: who, cards: c.discard, points });
   }

@@ -2,9 +2,9 @@
   "milestones": {
     "bosco": { "zh": "林下更新", "text": "每轮抽牌时多抽{cards}张，然后弃掉同样张数的手牌", "type": "draw_discard", "cards": 1 },
     "acqua": { "zh": "水系连通", "text": "每轮与苗圃交换时，最多可换{cards}张", "type": "nursery_exchange", "cards": 2 },
-    "ombra": { "zh": "浓荫庇护", "text": "别人不能移栽你的任何植物", "type": "shelter" },
-    "ornamento": { "zh": "城市名片", "text": "每轮最多可与其他玩家成交{trades}次，仍只能喊价一次", "type": "trades", "trades": 2 },
-    "pioniere": { "zh": "快速恢复", "text": "用完技能后，可以不再种树，改为抽{cards}张牌", "type": "draw_after_skill", "cards": 1 },
+    "ombra": { "zh": "浓荫庇护", "text": "别人不能移栽你的任何植物", "type": "shelter", "stormDiscount": 0 },
+    "ornamento": { "zh": "城市名片", "text": "每轮最多可与其他玩家成交{trades}次，仍只能喊价一次", "type": "trades", "trades": 2, "points": 0 },
+    "pioniere": { "zh": "快速恢复", "text": "用完技能后，可以不再种树，改为抽{cards}张牌", "type": "draw_after_skill", "cards": 1, "uses": 0 },
     "habitat": { "zh": "生物走廊", "text": "结算“最多”类事件时，自己的数量加{plus}（实际至少要有1个）", "type": "event_count", "plus": 1 }
   },
   "parks": {

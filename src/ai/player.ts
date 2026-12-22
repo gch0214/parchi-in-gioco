@@ -1,7 +1,7 @@
 import {
   activePerk, countAttribute, nextFloat, nextInt, qualified, scoreOf, slotsLeft, type Action, type Attribute, type CardId, type PlayerId, type PlayerView, type RngHolder, type SkillId,
 } from '../engine/index.ts';
-import { combinations } from '../engine/legal.ts';
+import { combinations, stormCosts } from '../engine/legal.ts';
 import { BALANCED, abilityValue, afterTransplant, blockChance, drawGain, makeContext, plantedValue, positionValue, samples, valuesAdding, waitValue, type Context, type MilestonePlan, type Weights } from './evaluate.ts';
 
 /**
@@ -86,17 +86,17 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       const now = finish(ctx, planted, hand, slots);
       if (a.give === null || p?.type !== 'call') return now;
       if (style === 'greedy') return -Infinity;
-      const gain = finish(ctx, planted, [...without(hand, a.give), p.give], slots) - now;
+      const gain = finish(ctx, planted, [...without(hand, a.give), p.give], slots) - now + dealPoints(ctx, view.me);
       // 对喊价者越有用，越可能被选中
       const chosen = Math.min(1, Math.max(0.2, 0.4 + 0.3 * swing(ctx, p.from, p.give, a.give)));
-      return now + (gain - favour(ctx, p.from, swing(ctx, p.from, p.give, a.give)) + unlockBonus(ctx)) * chosen;
+      return now + (gain - favour(ctx, p.from, swing(ctx, p.from, p.give, a.give) + dealPoints(ctx, p.from)) + unlockBonus(ctx)) * chosen;
     }
     case 'call_choose': {
       const p = view.pending;
       const now = finish(ctx, planted, hand, slots);
       const offer = p?.type === 'call_choice' ? p.answers.find((o) => o.player === a.player) : undefined;
       if (!offer || p?.type !== 'call_choice') return now;
-      return finish(ctx, planted, [...without(hand, p.give), offer.give], slots) - 0.02 - favour(ctx, offer.player, swing(ctx, offer.player, offer.give, p.give)) + unlockBonus(ctx);
+      return finish(ctx, planted, [...without(hand, p.give), offer.give], slots) - 0.02 + dealPoints(ctx, view.me) - favour(ctx, offer.player, swing(ctx, offer.player, offer.give, p.give) + dealPoints(ctx, offer.player)) + unlockBonus(ctx);
     }
     case 'skip_ability':
       return finish(ctx, planted, hand, slots);
@@ -106,7 +106,12 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
     // ----- 扣牌阶段 -----
     case 'place': {
       const rest = without(hand, a.card);
-      if (a.use === 'plant') return finish(ctx, [...planted, a.card], rest, slots - 1);
+      if (a.use === 'plant') {
+        const now = finish(ctx, [...planted, a.card], rest, slots - 1);
+        // 水岸能力：种下后还可以换成苗圃里的一张
+        const swap = activePerk(view.ruleset, { planted: [...planted, a.card], milestones: me.milestones }, 'swap_planted');
+        return swap ? Math.max(now, ...view.nursery.map((t) => finish(ctx, [...planted, t], rest, slots - 1) - 0.02)) : now;
+      }
       // 亮牌后局面会变，竖放要比横放有把握才划算
       return plannedSkill(ctx, a.card, planted, rest, slots - 1) - 0.15;
     }
@@ -114,6 +119,8 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       return positionValue(ctx, planted, hand);
 
     // ----- 技能与里程碑 -----
+    case 'swap_planted':
+      return a.swap ? positionValue(ctx, [...without(planted, a.swap.give), a.swap.take], hand) - 0.02 : positionValue(ctx, planted, hand);
     case 'skill':
       return skillValue(ctx, a, planted, hand);
     case 'skip_skill':
@@ -164,7 +171,7 @@ function actionValue(ctx: Context, a: Action, style: Style): number {
       return finish(ctx, planted, without(hand, ...a.cards), slots);
     case 'storm_pay': {
       const e = view.ruleset.events[view.currentEvent]!.effect;
-      const costs = e.type === 'storm' ? e.costs - a.discard.length : 0;
+      const costs = e.type === 'storm' ? stormCosts(view.ruleset, me, e.costs) - a.discard.length : 0;
       return positionValue(ctx, planted, without(hand, ...a.discard)) - costs;
     }
     case 'event_bonus':
@@ -195,7 +202,9 @@ function followUp(ctx: Context, planted: readonly CardId[], hand: readonly CardI
 
 function skillDraws(ctx: Context, planted: readonly CardId[]): number {
   const { ruleset: rs, players, me } = ctx.view;
-  return activePerk(rs, { planted, milestones: players[me]!.milestones }, 'draw_after_skill')?.cards ?? 0;
+  const p = players[me]!;
+  const perk = activePerk(rs, { planted, milestones: p.milestones }, 'draw_after_skill');
+  return perk && (perk.uses === 0 || p.skillDraws < perk.uses) ? perk.cards : 0;
 }
 
 /** 结算一次技能后的估值，含之后可再种的一棵；hand 不含发动用的那张。 */
@@ -295,6 +304,12 @@ function appeal(ctx: Context, player: number, card: CardId): number {
   return v;
 }
 
+/** 观赏能力：这位玩家本轮第一次成交能得几分。 */
+function dealPoints(ctx: Context, player: PlayerId): number {
+  const p = ctx.view.players[player]!;
+  return p.trades > 0 ? 0 : activePerk(ctx.view.ruleset, p, 'trades')?.points ?? 0;
+}
+
 function unlockBonus(ctx: Context): number {
   const { ruleset: rs, players, me } = ctx.view;
   const p = players[me]!;
@@ -323,7 +338,7 @@ function callValue(ctx: Context, give: CardId, want: Attribute): number {
   let gains = ctx.callGains.get(give);
   if (!gains) {
     const rest = without(view.hand, give);
-    gains = new Map(samples(view).map((c) => [c, Math.max(0, finish(ctx, planted, [...rest, c], slots) - now + unlockBonus(ctx))]));
+    gains = new Map(samples(view).map((c) => [c, Math.max(0, finish(ctx, planted, [...rest, c], slots) - now + unlockBonus(ctx) + dealPoints(ctx, me))]));
     ctx.callGains.set(give, gains);
   }
   const all = [...gains];
@@ -332,8 +347,8 @@ function callValue(ctx: Context, give: CardId, want: Attribute): number {
   const limit = (i: PlayerId): number => activePerk(rs, players[i]!, 'trades')?.trades ?? rs.config.trades_per_round;
   // 每位对手拿得出这种牌、又想要 give 的概率
   const answer = players.map((p, i) => (i === me || p.trades >= limit(i) ? 0
-    : (1 - (1 - share) ** p.handCount) * Math.min(1, Math.max(0, appeal(ctx, i, give) - 0.8) / 2)));
-  const cost = players.reduce((v, _, i) => v + answer[i]! * favour(ctx, i, appeal(ctx, i, give) - 1), 0);
+    : (1 - (1 - share) ** p.handCount) * Math.min(1, Math.max(0, appeal(ctx, i, give) + dealPoints(ctx, i) - 0.8) / 2)));
+  const cost = players.reduce((v, _, i) => v + answer[i]! * favour(ctx, i, appeal(ctx, i, give) + dealPoints(ctx, i) - 1), 0);
   let value = 0;
   let none = 1; // 没有人拿出前 k 好的牌
   wanted.forEach((g, k) => {

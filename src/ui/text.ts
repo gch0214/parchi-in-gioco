@@ -110,6 +110,7 @@ export function eventText(v: PlayerView, e: GameEvent): string | null {
     case 'draw_failed': return `牌堆和弃牌堆都空了，${n(e.player)}没有抽到牌`;
     case 'deck_reshuffled': return `牌堆用尽，弃牌堆${e.cards}张洗匀重用`;
     case 'exchanged': return `${n(e.player)}用${cs(e.give)}换走${e.with === 'nursery' ? '苗圃' : '弃牌堆'}的${cs(e.take)}`;
+    case 'swapped_planted': return `${n(e.player)}把刚种下的${c(e.give)}换成苗圃的${c(e.take)}`;
     case 'nursery_refreshed': return `${n(e.player)}弃掉苗圃的${cs(e.cards)}，重新翻开三张`;
     case 'commit_started': return '交易结束，开始扣牌';
     case 'placed': return e.card ? null : `${n(e.player)}${e.use === 'plant' ? '横放扣下一张，准备种植' : '竖放扣下一张，准备用技能'}`;

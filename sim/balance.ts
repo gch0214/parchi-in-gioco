@@ -272,10 +272,27 @@ async function compare(rs: Ruleset, run: (job: { overrides: RulesetOverrides; pl
 // ---------- 里程碑 M1–M4 ----------
 
 const M = (threshold: number, points: number): RulesetOverrides => ({ config: { milestone_points_threshold: threshold, milestone_points: points } });
+/** 能力加强的备选改法，都以 M4 为底；X 为五项合在一起。 */
+function candidates(): Record<string, { zh: string; over: RulesetOverrides }> {
+  type Rules = NonNullable<NonNullable<RulesetOverrides['abilities']>['milestones']>;
+  const each: Record<string, [string, Rules]> = {
+    W: ['水岸：种下的牌可与苗圃互换', { acqua: { type: 'swap_planted' } as never }],
+    O: ['观赏：每轮首次成交得1分', { ornamento: { points: 1 } as never }],
+    S: ['遮荫：暴风雨少付1份', { ombra: { stormDiscount: 1 } as never }],
+    B: ['森林：多抽2张弃2张', { bosco: { cards: 2 } as never }],
+    P: ['先锋：每局最多用2次', { pioniere: { uses: 2 } as never }],
+  };
+  const out: Record<string, { zh: string; over: RulesetOverrides }> = {};
+  for (const [k, [zh, milestones]] of [...Object.entries(each), ['X', ['推荐组合', Object.assign({}, ...Object.values(each).map((x) => x[1])) as Rules]] as [string, [string, Rules]]]) {
+    out[k] = { zh, over: { ...M(4, 2), abilities: { milestones } } };
+  }
+  return out;
+}
 const MILESTONES: Record<string, { zh: string; over: RulesetOverrides }> = {
   M1: { zh: '3个拿3分', over: M(3, 3) }, M2: { zh: '3个拿2分', over: M(3, 2) }, M3: { zh: '4个拿3分', over: M(4, 3) }, M4: { zh: '4个拿2分', over: M(4, 2) },
+  ...candidates(),
 };
-const picked = (only: string): string[] => Object.keys(MILESTONES).filter((m) => !only || only.split(',').includes(m));
+const picked = (only: string): string[] => Object.keys(MILESTONES).filter((m) => (only ? only.split(',').includes(m) : /^M\d$/.test(m)));
 
 /** 随机让一半能力不起作用，比较得分，得到各能力值多少分；各人数合并，再按剩余轮数整理成不减的曲线。 */
 async function tune(m: string, players: number[], games: number, seed: string, workers: number): Promise<Tuning> {
@@ -301,6 +318,9 @@ async function tune(m: string, players: number[], games: number, seed: string, w
   })) as Tuning;
   // 最后一轮才占领的很少，直接测的误差太大：按较长时段的每轮平均收益推算
   out.habitat[0] = Math.round(20 * sum([3, 4, 5].map((k) => out.habitat[k]! / (k + 1) / 3))) / 20;
+  const shade = createRuleset(over).abilities.milestones.ombra;
+  // 遮荫若能抵暴风雨，占领当轮也有用：碰上暴风雨的概率 × 少付一份省下的
+  if (shade.type === 'shelter' && shade.stormDiscount > 0) out.ombra[0] = Math.round(20 * 0.75 * shade.stormDiscount / Object.keys(createRuleset().events).length) / 20;
   console.log(`\n${m}（${zh}）能力估值，按占领后剩余轮数\n\n${head('能力', '0', '1', '2', '3', '4', '5')}`);
   for (const a of ATTRIBUTES) console.log(row(`${ATTR[a].zh}`, ...out[a].map((x) => x.toFixed(2))));
   return out;
@@ -329,7 +349,7 @@ async function milestones(rs: Ruleset, run: (job: MJob) => Promise<Study>, raw: 
     }
     const perk = [];
     for (const [i, a] of ATTRIBUTES.entries()) {
-      const s = await run({ ...job, outcomes: true, overrides: { ...over, abilities: { milestones: { [a]: { type: 'none' } as never } } } });
+      const s = await run({ ...job, outcomes: true, overrides: { ...over, abilities: { milestones: { ...over.abilities?.milestones, [a]: { type: 'none' } as never } } } });
       let [users, on, off, gain] = [0, 0, 0, 0];
       free.log.used.forEach((u, k) => { if (u & (1 << (5 + i))) { users++; on += free.log.win[k]! / 60; off += s.log.win[k]! / 60; gain += free.log.score[k]! - s.log.score[k]!; } });
       perk.push({ users, win: (100 * (on - off)) / users, score: gain / users });

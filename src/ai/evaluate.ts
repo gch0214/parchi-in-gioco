@@ -1,4 +1,5 @@
 // 局面估值：只用某位玩家的 PlayerView（公开信息＋自己的手牌）。单位大致等于终局积分。
+import { stormCosts } from '../engine/legal.ts';
 import shipped from './tuning.json' with { type: 'json' };
 import { activePerk, ATTRIBUTES, goalPoints, slotsLeft, type Attribute, type CardId, type EventEffect, type PlayerView } from '../engine/index.ts';
 
@@ -233,14 +234,24 @@ function myPlus(ctx: Context, habitat: number): number {
   return rule.type === 'event_count' && players[me]!.milestones.habitat === 'ability' && habitat >= rs.config.milestone_ability_threshold ? rule.plus : 0;
 }
 
+/** 暴风雨里少付一份代价，大约省下多少。 */
+const STORM_SAVING = 0.75;
+
 /** 里程碑阶段拿到某项能力的价值。长期部分来自模拟（tuning.json），本轮事件按眼前局面算。 */
 export function abilityValue(ctx: Context, a: Attribute, waited = 0): number {
   const { view } = ctx;
   if (view.ruleset.abilities.milestones[a].type === 'none') return 0;
+  const rule = view.ruleset.abilities.milestones[a];
   const t = tuning[a];
   const rounds = ctx.turnsAfter - waited;
   if (rounds < 0) return 0;
-  const later = Math.max(0, t[Math.min(rounds, t.length - 1)]! - t[0]!);
+  let later = Math.max(0, t[Math.min(rounds, t.length - 1)]! - t[0]!);
+  if (rule.type === 'draw_after_skill' && rule.uses > 0) later *= Math.max(0, 1 - view.players[view.me]!.skillDraws / rule.uses);
+  if (rule.type === 'shelter' && rule.stormDiscount > 0) {
+    // 估值按“还不知道有没有暴风雨”测得；已经过去或已经知道时，按实际的可能修正
+    const p = ctx.events.reduce((v, e) => v + (!e.now && e.effect.type === 'storm' ? e.p : 0), 0);
+    later = Math.max(0, later + (p - ctx.turnsAfter / Object.keys(view.ruleset.events).length) * STORM_SAVING * rule.stormDiscount);
+  }
   const now = ctx.events.find((e) => e.now)?.effect;
   if (waited > 0 || !now || !ctx.canClaimNow) return later + t[0]!;
   if (a === 'habitat' && (now.type === 'most' || now.type === 'most_attribute_types')) {
@@ -248,6 +259,7 @@ export function abilityValue(ctx: Context, a: Attribute, waited = 0): number {
     const [actual, rival] = now.type === 'most' ? [c[INDEX[now.attribute]]!, ctx.rivalMax[INDEX[now.attribute]]!] : [c.filter((x) => x > 0).length, ctx.rivalTypes];
     return later + (now.points + ctx.bonus) * (chanceMost(ctx, actual, 1, rival, true) - chanceMost(ctx, actual, 0, rival, true));
   }
+  if (rule.type === 'shelter' && now.type === 'storm') return later + STORM_SAVING * rule.stormDiscount;
   return later;
 }
 
@@ -307,9 +319,10 @@ function stormCost(ctx: Context, handCount: number): number {
   if (!mine.abilityUsed && rs.abilities.parks[mine.park]?.type === 'block') return 0.1 * ctx.turnsAfter;
   const card = ctx.turnsAfter > 0 ? 0.7 : 0.5;
   let best = Infinity;
-  for (let k = 0; k <= Math.min(now.costs, handCount); k++) {
-    if (k < now.costs && !now.options.includes('lose_1_point') && k < handCount) continue;
-    best = Math.min(best, k * card + (now.options.includes('lose_1_point') ? now.costs - k : 0));
+  const costs = stormCosts(rs, mine, now.costs);
+  for (let k = 0; k <= Math.min(costs, handCount); k++) {
+    if (k < costs && !now.options.includes('lose_1_point') && k < handCount) continue;
+    best = Math.min(best, k * card + (now.options.includes('lose_1_point') ? costs - k : 0));
   }
   return best;
 }

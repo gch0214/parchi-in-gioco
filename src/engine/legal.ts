@@ -24,6 +24,7 @@ export function waitingFor(s: GameState): PlayerId[] {
       case 'skill':
         return [p.player];
       case 'draw_discard':
+      case 'swap_planted':
         return [p.queue[0]!.player];
       default:
         return [p.queue[0]!];
@@ -201,6 +202,11 @@ function canExempt(s: GameState, me: PlayerState): boolean {
   return !me.abilityUsed && s.ruleset.abilities.parks[me.park]?.type === 'block';
 }
 
+/** 某位玩家要付几份暴风雨的代价。 */
+export function stormCosts(rs: Ruleset, p: { planted: readonly CardId[]; milestones: PlayerState['milestones'] }, costs: number): number {
+  return Math.max(0, costs - (activePerk(rs, p, 'shelter')?.stormDiscount ?? 0));
+}
+
 /** 抵消移栽的办法。 */
 function blockActions(s: GameState, player: PlayerId): Action[] {
   const me = s.players[player]!;
@@ -225,6 +231,8 @@ function pendingActions(s: GameState, player: PlayerId): Action[] {
       return [{ type: 'call_answer', give: null }, ...me.hand.filter((c) => s.ruleset.cards[c]!.attributes.includes(p.want)).map((give): Action => ({ type: 'call_answer', give }))];
     case 'call_choice':
       return [{ type: 'call_choose', player: null }, ...p.answers.map((o): Action => ({ type: 'call_choose', player: o.player }))];
+    case 'swap_planted':
+      return [{ type: 'swap_planted', swap: null }, ...p.queue[0]!.cards.flatMap((give) => s.nursery.map((take): Action => ({ type: 'swap_planted', swap: { give, take } })))];
     case 'after_trade':
       return [{ type: 'ability', ability: 'draw_discard' }, { type: 'skip_ability' }];
     case 'order_events':
@@ -249,7 +257,7 @@ function pendingActions(s: GameState, player: PlayerId): Action[] {
     case 'storm': {
       const e = s.ruleset.events[s.currentEvent]!.effect;
       if (e.type !== 'storm') throw new Error('事件与待决状态不符');
-      const most = Math.min(e.costs, me.hand.length);
+      const most = Math.min(stormCosts(s.ruleset, me, e.costs), me.hand.length);
       const least = e.options.includes('lose_1_point') ? 0 : most;
       const out: Action[] = [];
       for (let k = most; k >= least; k--) for (const discard of combinations(me.hand, k)) out.push({ type: 'storm_pay', discard });
@@ -268,6 +276,7 @@ export function sameAction(a: Action, b: Action): boolean {
     const u = x[k];
     const v = y[k];
     if (Array.isArray(u) && Array.isArray(v)) return u.length === v.length && u.every((e, i) => e === v[i]);
+    if (u && v && typeof u === 'object' && typeof v === 'object') return JSON.stringify(u) === JSON.stringify(v);
     return u === v;
   });
 }
