@@ -289,6 +289,8 @@ export function candidates(): Record<string, { zh: string; over: RulesetOverride
       abilities: { milestones: { habitat: { uses: 2 }, ornamento: { points: 1, maxPoints: 2 }, acqua: { finalPoints: 1 }, bosco: { last: true, finalPoints: 1 }, ombra: { stormDiscount: 1 } } as never },
     } },
   };
+  // V6：自己目标的属性也能拿分，能力改为3个才能拿（少于3个暂停），其余同 N
+  out.V6 = { zh: '3个拿能力，4个拿2分', over: { ...out.N!.over, config: { ...out.N!.over.config, milestone_points_own_goals: true, milestone_ability_threshold: 3 } } };
   for (const [k, [zh, milestones]] of [...Object.entries(each), ['X', ['推荐组合', Object.assign({}, ...Object.values(each).map((x) => x[1])) as Rules]] as [string, [string, Rules]]]) {
     out[k] = { zh, over: { ...M(4, 2), abilities: { milestones } } };
   }
