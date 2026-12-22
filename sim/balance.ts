@@ -357,7 +357,7 @@ async function milestones(rs: Ruleset, run: (job: MJob) => Promise<Study>, raw: 
     '\n' + top('能力选择率（可选时被选，按玩家）'),
     ...ATTRIBUTES.map((a) => line(`${ATTR[a].zh} ${rs.abilities.milestones[a].zh}`, (x) => { const m = x.free.milestones[a]!; return pct(sum(m.ability.map((y) => y.n)) / m.offered); })),
     '\n' + top('有这项能力比没有时，选它的人胜率变化（百分点）/ 得分变化'),
-    ...ATTRIBUTES.map((a, i) => line(`${ATTR[a].zh} ${rs.abilities.milestones[a].zh}`, (x) => `${signed(x.perk[i]!.win)} / ${x.perk[i]!.score > 0 ? '+' : ''}${x.perk[i]!.score.toFixed(2)}`)),
+    ...ATTRIBUTES.map((a, i) => line(`${ATTR[a].zh} ${rs.abilities.milestones[a].zh}`, (x) => { const k = x.perk[i]!; return k.users ? `${signed(k.win)} / ${k.score > 0 ? '+' : ''}${k.score.toFixed(2)}（${k.users}人次）` : '没人选'; })),
     '\n' + top('公园（相对平均）'),
     ...Object.keys(rs.parks).map((p) => line(rs.parks[p]!.name, (x) => { const y = (x.free.parks[p]!.wins / x.free.parks[p]!.n) * n; return y.toFixed(2) + mark(y, 0.8, 1.2).replace(' ✓', ''); })),
     line('平均总分', (x) => (x.free.score.total / seats).toFixed(1)), line('有人抽不到牌的对局', (x) => pct(x.free.noDraw.games / games)), ''];
