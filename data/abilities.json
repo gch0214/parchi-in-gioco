@@ -18,7 +18,7 @@
     "forlanini": { "type": "exchange", "maxCards": 2 }
   },
   "skills": {
-    "protezione": { "enabled": true, "gainCard": true, "drawCards": 0 },
+    "protezione": { "enabled": true, "gainCard": false, "drawCards": 1 },
     "propagazione": { "enabled": true },
     "trapianto": { "enabled": true },
     "rigenerazione": { "enabled": true },

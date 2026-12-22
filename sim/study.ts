@@ -20,6 +20,8 @@ export function study(o: StudyOptions) {
   const perRound = <T>(f: () => T): T[] => Array.from({ length: R + 1 }, f);
   const r = {
     games: 0, shared: 0, gap: 0, seatWins: Array<number>(o.players).fill(0), styleWins: table([...new Set(o.styles ?? [o.style])], rate),
+    /** 各里程碑打法的胜场和总分。 */
+    planWins: table([...new Set<string>(o.plans ?? [])], () => ({ n: 0, wins: 0, score: 0 })),
     parks: table(parks, () => ({ n: 0, wins: 0, score: 0, abilityUsed: 0 })),
     score: { total: 0, planted: 0, goals: 0, milestones: 0, events: 0, hand: 0 },
     noDraw: { games: 0, round: perRound(() => 0), other: 0 },
@@ -53,7 +55,7 @@ export function study(o: StudyOptions) {
     /** 各轮结束时剩余的里程碑名额。 */
     slots: perRound(() => 0),
     /** 每局每座位：胜场份额×60，和用过的技能（低5位）、能力（之后6位）。 */
-    log: { win: [] as number[], used: [] as number[] },
+    log: { win: [] as number[], used: [] as number[], score: [] as number[] },
   };
   type Milestone = Extract<Action, { type: 'milestone' }>;
   for (let g = 0; g < o.games; g++) {
@@ -178,6 +180,7 @@ export function study(o: StudyOptions) {
       k.score += x.total;
       if (p.abilityUsed) k.abilityUsed++;
       add(r.styleWins[o.styles?.[i] ?? o.style]!, w);
+      if (o.plans) { const k = r.planWins[o.plans[i]!]!; add(k, w); k.score += scores[i]!.total; }
       r.seatWins[(i - first + n) % n]! += w;
       r.score.total += x.total; r.score.planted += x.planted; r.score.milestones += x.milestones; r.score.events += x.events; r.score.hand += x.hand;
       r.score.goals += x.goals.reduce((a, b) => a + b.points, 0);
@@ -191,7 +194,7 @@ export function study(o: StudyOptions) {
       for (const f of forest) add(r.forest[f.round]![Math.min(3, f.grew[i]!)]!, w);
       for (const a of offered[i]!) r.milestones[a]!.offered++;
       for (const e of s.pastEvents) add(r.events[e]!.parks[p.park]!, w);
-      if (o.outcomes) { r.log.win.push(Math.round(w * 60)); r.log.used.push(used[i]!); }
+      if (o.outcomes) { r.log.win.push(Math.round(w * 60)); r.log.used.push(used[i]!); r.log.score.push(scores[i]!.total); }
     });
     for (const e of s.pastEvents) r.events[e]!.games++;
   }
@@ -206,8 +209,8 @@ export function mergeStudies(parts: Study[]): Study {
     if (Array.isArray(a)) return a.map((x, i) => add(x, (b as unknown[])[i]));
     return Object.fromEntries(Object.entries(a as object).map(([k, v]) => [k, add(v, (b as Record<string, unknown>)[k])]));
   };
-  const bare = parts.map((p) => ({ ...p, log: { win: [], used: [] } }));
+  const bare = parts.map((p) => ({ ...p, log: { win: [], used: [], score: [] } }));
   const out = bare.reduce((a, b) => add(a, b) as typeof a) as Study;
-  out.log = { win: parts.flatMap((p) => p.log.win), used: parts.flatMap((p) => p.log.used) };
+  out.log = { win: parts.flatMap((p) => p.log.win), used: parts.flatMap((p) => p.log.used), score: parts.flatMap((p) => p.log.score) };
   return out;
 }

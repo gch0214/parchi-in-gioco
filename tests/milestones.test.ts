@@ -143,7 +143,7 @@ test('快速恢复：没有手牌也能抽；资源调配可改为抽牌；打�
 
   const s = reveal(setup({ ...pioneers, hands: [['robinia'], ['platano']] }), { 0: ['robinia#1:skill'] }).state;
   const r = play(s, [0, { type: 'skill', skill: 'trapianto', own: 'betulla#1', target: 1, theirs: 'pino_nero#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }]);
-  expect([drew(r), r.state.pending]).toEqual([0, { type: 'after_skill', player: 0, draw: 1 }]); // 被抵消，仍可二选一
+  expect([drew(r), r.events.some((e) => e.type === 'perk'), r.state.pending]).toEqual([1, false, { type: 'after_skill', player: 0, draw: 1 }]); // 抽的一张来自庇护，不是先锋能力；移栽者被抵消，仍可二选一
   expect(play(s, [0, { type: 'skip_skill' }]).state.phase).toBe('milestone');
 });
 

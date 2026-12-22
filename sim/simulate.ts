@@ -1,3 +1,4 @@
+import { planAllows, type MilestonePlan } from '../src/ai/evaluate.ts';
 import {
   applyAction, ATTRIBUTES, gameResult, legalActions, newGame, nextFloat, nextInt, seedToState, shuffled, SYSTEM, viewFor, waitingFor,
   type Action, type Attribute, type CardId, type GameEvent, type GameState, type MilestoneChoice, type ParkId, type PlantId, type Ruleset, type RulesetOverrides, type SkillId,
@@ -23,13 +24,10 @@ export interface SimOptions {
   plans?: readonly MilestonePlan[];
 }
 
-/** 只拿能力；只拿分；前半程拿能力、后半程拿分。能占就占。 */
-export type MilestonePlan = 'free' | 'ability' | 'points' | 'mix';
-
+/** 按打法只留规定的里程碑选项；能占就占。 */
 function restrict(plan: MilestonePlan | undefined, legal: Action[], s: GameState): Action[] {
   if (!plan || plan === 'free' || s.pending?.type !== 'milestone') return legal;
-  const want = plan === 'mix' ? (s.round <= s.ruleset.config.rounds / 2 ? 'ability' : 'points') : plan;
-  const ok = legal.filter((a) => a.type === 'milestone' && a.choice === want);
+  const ok = legal.filter((a) => a.type === 'milestone' && planAllows(plan, s.round, s.ruleset.config.rounds, a.choice));
   return ok.length ? ok : legal.filter((a) => a.type === 'milestone_pass');
 }
 
@@ -113,7 +111,7 @@ export function playGame(o: Omit<SimOptions, 'games'>, onEvents?: (e: GameEvent[
       onEvents?.(r.events.map((e) => (e.type === 'milestone' && dud ? { ...e, choice: 'points' } : e)), s);
       continue;
     }
-    const r = applyAction(s, actor, actor === SYSTEM ? { type: 'advance' } : chooseAction(viewFor(s, actor), legal, o.styles?.[actor] ?? o.style, rng));
+    const r = applyAction(s, actor, actor === SYSTEM ? { type: 'advance' } : chooseAction(viewFor(s, actor), legal, o.styles?.[actor] ?? o.style, rng, o.plans?.[actor]));
     s = r.state;
     onEvents?.(r.events, s);
   }

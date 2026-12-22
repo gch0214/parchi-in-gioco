@@ -9,7 +9,7 @@ test('准备：开局秘密选一张种下，同时亮出，之后才翻苗圃�
   for (const n of [3, 4, 5, 6]) {
     let s = newGame({ playerCount: n, seed: n }).state;
     expect(new Set(s.players.map((p) => p.park)).size).toBe(n);
-    expect(allCards(s)).toHaveLength(57);
+    expect(allCards(s)).toHaveLength(60);
     for (let i = 0; i < n; i++) {
       expect(waitingFor(s)).toEqual([i]);
       expect(s.nursery).toEqual([]);
@@ -23,7 +23,7 @@ test('准备：开局秘密选一张种下，同时亮出，之后才翻苗圃�
     expect(s.players.every((p) => p.planted.length === 1 && p.hand.length === 3)).toBe(true); // 剩2张，全员各抽1张
     expect(s.nursery).toHaveLength(3);
     expect(s.eventDeck).toHaveLength(5);
-    expect([s.round, s.phase, allCards(s).length]).toEqual([1, 'trade', 57]);
+    expect([s.round, s.phase, allCards(s).length]).toEqual([1, 'trade', 60]);
     expect(waitingFor(s)).toEqual([s.startPlayer]);
   }
   expect(() => newGame({ playerCount: 2, seed: 1 })).toThrow();
@@ -35,7 +35,7 @@ test('固定牌序：发牌、苗圃、事件和起始玩家都按指定', () =>
   const s = newGame({ playerCount: 3, seed: 1, stacked: { deck, events: ['siccita', 'topi'], startPlayer: 2 } }).state;
   expect(s.players.map((p) => p.hand.slice(0, 2))).toEqual([['farnia#1', 'farnia#2'], ['olmo#1', 'olmo#2'], ['cedro#1', 'cedro#2']]);
   expect(s.eventDeck.toReversed().slice(0, 2)).toEqual(['siccita', 'topi']);
-  expect([s.startPlayer, allCards(s).length, s.eventDeck.length]).toEqual([2, 57, 6]);
+  expect([s.startPlayer, allCards(s).length, s.eventDeck.length]).toEqual([2, 60, 6]);
   expect(() => newGame({ playerCount: 3, seed: 1, stacked: { deck: ['x'] } })).toThrow('固定牌序');
 });
 
@@ -181,7 +181,7 @@ test('育苗：取苗圃牌种下，立即补牌，技能牌进弃牌堆', () =>
   expect(state.players[0]!.planted).toEqual(['salice#1']);
   expect(state.discard).toEqual(['farnia#1']);
   expect(state.nursery).toEqual(['cedro#1', 'acero#1', 'ontano#1']);
-  expect(allCards(state)).toHaveLength(57);
+  expect(allCards(state)).toHaveLength(60);
 });
 
 test('再生：从弃牌堆种下，不能选自己这张；没有目标时作废弃掉', () => {
@@ -211,17 +211,17 @@ test('资源调配：最多换两张，然后必须种一张', () => {
 });
 
 test('移栽：互换；没有庇护也照样询问；可被手里的庇护抵消，扣下的牌不能响应', () => {
-  const s = setup({ parks: ['sempione', 'nord', 'stella'], hands: [['robinia'], ['platano', 'acero']], planted: [['farnia'], ['olmo'], []] });
+  const s = setup({ parks: ['sempione', 'nord', 'stella'], hands: [['robinia'], ['platano', 'ippocastano']], planted: [['farnia'], ['olmo'], []], deckTop: ['ginkgo'] });
   const swap: Step = [0, { type: 'skill', skill: 'trapianto', own: 'farnia#1', target: 1, theirs: 'olmo#1' }];
   const ask = play(reveal(s, { 0: ['robinia#1:skill'], 1: ['platano#1:plant'] }).state, swap).state;
-  expect(legalActions(ask, 1)).toEqual([{ type: 'respond', with: 'pass' }, { type: 'respond', with: 'protezione', card: 'acero#1' }]);
+  expect(legalActions(ask, 1)).toEqual([{ type: 'respond', with: 'pass' }, { type: 'respond', with: 'protezione', card: 'ippocastano#1' }]);
 
   const done = play(ask, [1, { type: 'respond', with: 'pass' }]).state;
   expect([done.players[0]!.planted, done.players[1]!.planted]).toEqual([['olmo#1'], ['platano#1', 'farnia#1']]);
-  const blocked = play(ask, [1, { type: 'respond', with: 'protezione', card: 'acero#1' }]);
+  const blocked = play(ask, [1, { type: 'respond', with: 'protezione', card: 'ippocastano#1' }]);
   expect(blocked.state.players[0]!.planted).toEqual(['farnia#1']);
-  expect([blocked.state.discard, blocked.state.players[1]!.hand]).toEqual([['acero#1'], ['robinia#1']]); // 移栽牌归被移栽的一方
-  expect(allCards(blocked.state)).toHaveLength(57);
+  expect([blocked.state.discard, blocked.state.players[1]!.hand]).toEqual([['ippocastano#1', 'robinia#1'], ['ginkgo#1']]); // 移栽牌进弃牌堆，打出庇护者抽一张
+  expect(allCards(blocked.state)).toHaveLength(60);
   expect(blocked.events.map((e) => e.type)).toContain('blocked');
 
   const bare = setup({ parks: ['sempione', 'nord', 'stella'], hands: [['robinia'], ['platano']], planted: [['farnia'], ['olmo'], []] });
@@ -229,8 +229,9 @@ test('移栽：互换；没有庇护也照样询问；可被手里的庇护抵�
   expect(legalActions(only, 1)).toEqual([{ type: 'respond', with: 'pass' }]);
 });
 
-test('庇护得到的移栽牌：下一轮才能种下；不影响本轮占里程碑；Cave 抵消时不获得', () => {
-  const o = { parks: ['sempione', 'nord', 'cave'], planted: [['cedro'], ['olmo', 'farnia'], ['tiglio']], nursery };
+test('旧版庇护（获得对方的牌）：下一轮才能种下；不影响本轮占里程碑；Cave 抵消时不获得', () => {
+  const ruleset = createRuleset({ abilities: { skills: { protezione: { gainCard: true, drawCards: 0 } } } });
+  const o = { ruleset, parks: ['sempione', 'nord', 'cave'], planted: [['cedro'], ['olmo', 'farnia'], ['tiglio']], nursery };
   const s = setup({ ...o, hands: [['robinia'], ['platano', 'salice']] });
   const got = play(reveal(s, { 0: ['robinia#1:skill'], 1: ['salice#1:skill'] }).state,
     [0, { type: 'skill', skill: 'trapianto', own: 'cedro#1', target: 1, theirs: 'olmo#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }]).state;
@@ -304,7 +305,7 @@ test('育苗、再生之后再种一棵：共种两棵，手牌共少两张；�
     expect([two.players[0]!.planted, two.players[0]!.hand]).toEqual([['acero#1', 'olmo#1'], ['cedro#1']]);
     const one = play(mid, [0, { type: 'skip_plant' }]).state;
     expect([one.players[0]!.planted.length, one.players[0]!.hand.length]).toEqual([1, 2]);
-    expect(allCards(two)).toHaveLength(57);
+    expect(allCards(two)).toHaveLength(60);
   }
 });
 
@@ -316,9 +317,8 @@ test('没有手牌时，技能照常结算，直接轮到下一位；技能失�
   expect(kinds(lost.state, 0)).toEqual(['plant', 'skip_plant']);
 });
 
-test('B 版庇护：移栽牌进弃牌堆，打出庇护者抽一张；C 版欧洲槭的技能改为移栽', () => {
-  const ruleset = createRuleset({ abilities: { skills: { protezione: { gainCard: false, drawCards: 1 } } }, plantSkills: { acero: 'trapianto' } });
-  const s = reveal(setup({ ruleset, hands: [['acero', 'olmo'], ['platano']], planted: [['farnia'], ['cedro'], []], deckTop: ['ginkgo'] }), { 0: ['acero#1:skill'] }).state;
+test('庇护抽到的牌本轮就能用；欧洲槭的技能是移栽', () => {
+  const s = reveal(setup({ hands: [['acero', 'olmo'], ['platano']], planted: [['farnia'], ['cedro'], []], deckTop: ['ginkgo'] }), { 0: ['acero#1:skill'] }).state;
   const r = play(s, [0, { type: 'skill', skill: 'trapianto', own: 'farnia#1', target: 1, theirs: 'cedro#1' }], [1, { type: 'respond', with: 'protezione', card: 'platano#1' }]).state;
   expect([r.players[1]!.hand, r.discard.toSorted(), r.players[1]!.fresh]).toEqual([['ginkgo#1'], ['acero#1', 'platano#1'], []]);
   expect(kinds(r, 0)).toEqual(['plant', 'skip_plant']); // 被抵消，仍可再种

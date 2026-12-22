@@ -1,6 +1,21 @@
 // 局面估值：只用某位玩家的 PlayerView（公开信息＋自己的手牌）。单位大致等于终局积分。
-import tuning from './tuning.json' with { type: 'json' };
+import shipped from './tuning.json' with { type: 'json' };
 import { activePerk, ATTRIBUTES, goalPoints, slotsLeft, type Attribute, type CardId, type EventEffect, type PlayerView } from '../engine/index.ts';
+
+/** 属性 → 占领后剩余 0、1、2… 轮时，能力值多少分。 */
+export type Tuning = Record<Attribute, number[]>;
+let tuning: Tuning = shipped;
+/** 换用另一套能力估值：里程碑规则不同，能力值多少也不同（模拟对比用）。 */
+export function setTuning(t: Tuning): void {
+  tuning = t;
+}
+
+/** 里程碑打法（模拟对照用）：free 自己决定；ability 只拿能力；points 只拿分；mix 前半程拿能力、后半程拿分。 */
+export type MilestonePlan = 'free' | 'ability' | 'points' | 'mix';
+export function planAllows(plan: MilestonePlan | undefined, round: number, rounds: number, choice: 'ability' | 'points'): boolean {
+  if (!plan || plan === 'free') return true;
+  return choice === (plan === 'mix' ? (round <= rounds / 2 ? 'ability' : 'points') : plan);
+}
 
 const INDEX = Object.fromEntries(ATTRIBUTES.map((a, i) => [a, i])) as Record<Attribute, number>;
 
@@ -18,6 +33,7 @@ export interface Weights {
   event: number;
   /** 拿能力相对拿分的偏好。 */
   ability: number;
+  plan?: MilestonePlan;
 }
 export const BALANCED: Weights = { goal: 1, milestone: 1, event: 1, ability: 1 };
 
@@ -239,12 +255,15 @@ export function abilityValue(ctx: Context, a: Attribute, waited = 0): number {
 export function waitValue(ctx: Context, a: Attribute, n: number, crowd: number): number {
   const { config: c, cards } = ctx.view.ruleset;
   if (ctx.turnsAfter < 1) return 0;
-  const ability = abilityValue(ctx, a, 1);
+  const { round } = ctx.view;
+  const { plan } = ctx.weights;
+  const ability = planAllows(plan, round + 1, c.rounds, 'ability') ? abilityValue(ctx, a, 1) : 0;
+  const points = planAllows(plan, c.rounds, c.rounds, 'points') ? c.milestone_points : 0;
   const held = ctx.view.hand.some((x) => cards[x]!.attributes.includes(a));
   // 还差几个才能拿分：差得越多，越难等到
   const missing = c.milestone_points_threshold - n;
   const reach = missing < 1 ? 1 : (held ? 0.75 : 0.35) * 0.4 ** (missing - 1);
-  const value = reach * Math.max(c.milestone_points, ability) + (1 - reach) * ability;
+  const value = reach * Math.max(points, ability) + (1 - reach) * ability;
   // 每轮只能占一个，等着占的越多，越轮不过来。0.6 由不同取值同桌对打选出，见 docs/balance-log.md
   return 0.6 * value * ctx.slotNext[INDEX[a]]! * Math.min(1, (ctx.turnsAfter * c.milestones_per_round) / Math.max(1, crowd));
 }
@@ -263,7 +282,9 @@ function milestoneValue(ctx: Context, park: string, a: Attribute, n: number, for
   if (slotsLeft(rs, players, a) < 1 || near === 0) return 0;
   if (!forMe) return near * (n >= c.milestone_points_threshold ? c.milestone_points / 2 : 0.6);
   const claim = ctx.canClaimNow && n >= need
-    ? ctx.slotNow[INDEX[a]]! * Math.max(abilityValue(ctx, a), n >= c.milestone_points_threshold ? c.milestone_points : 0) : 0;
+    ? ctx.slotNow[INDEX[a]]! * Math.max(
+      planAllows(ctx.weights.plan, ctx.view.round, c.rounds, 'ability') ? abilityValue(ctx, a) : 0,
+      n >= c.milestone_points_threshold && planAllows(ctx.weights.plan, ctx.view.round, c.rounds, 'points') ? c.milestone_points : 0) : 0;
   // 每轮只能占一个，因此各属性的价值不能全额相加
   return 0.7 * near * Math.max(claim, waitValue(ctx, a, n, 1));
 }

@@ -2,7 +2,7 @@
 
 作者：Zimu
 
-3–6人卡牌桌游的网页版（1名真人对2–5名电脑）与平衡模拟工具。规则版本 v0.6，各版更新内容见 `src/ui/versions.ts`（首页“更新记录”显示同一份）。
+3–6人卡牌桌游的网页版（1名真人对2–5名电脑）与平衡模拟工具。规则版本 v0.7，各版更新内容见 `src/ui/versions.ts`（首页“更新记录”显示同一份）。
 
 - 规则书（线下也用这一份）：[docs/规则书.pdf](docs/规则书.pdf)，网页首页也可打开和打印
 - 开发说明：[docs/spec.md](docs/spec.md)，v0.4 的补充：[docs/spec-v0.4.md](docs/spec-v0.4.md)，v0.5 规则更新：[docs/spec-v0.5.md](docs/spec-v0.5.md)，v0.6：[docs/spec-v0.6.md](docs/spec-v0.6.md)（冲突时以后面的为准）

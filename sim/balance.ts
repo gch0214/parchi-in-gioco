@@ -1,5 +1,5 @@
 // 平衡性测试（docs/spec-v0.5.md 第三部分）。结果为 Markdown，粘进 docs/balance-log.md。
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
@@ -9,10 +9,13 @@ import {
 } from '../src/engine/index.ts';
 import type { Style } from '../src/ai/index.ts';
 import { ATTR, eventText, skillText } from '../src/ui/text.ts';
-import { playGame } from './simulate.ts';
+import { setTuning, type MilestonePlan, type Tuning } from '../src/ai/evaluate.ts';
+import { mergeReports, playGame, simulate, type SimReport } from './simulate.ts';
 import { mergeStudies, SKILL_IDS, study, type Study, type StudyOptions } from './study.ts';
 
-type Job = ({ kind: 'study' } & Omit<StudyOptions, 'ruleset'> & { overrides: RulesetOverrides }) | { kind: 'random'; players: number; games: number; seed: string };
+type Job = ({ kind: 'study' } & Omit<StudyOptions, 'ruleset'> & { overrides: RulesetOverrides; tuning?: Tuning })
+  | { kind: 'measure'; players: number; games: number; seed: string; overrides: RulesetOverrides }
+  | { kind: 'random'; players: number; games: number; seed: string };
 
 const HELP = `用法：node sim/balance.ts <步骤> [选项]
   random    第一步：随机合法动作，检查报错和牌数守恒
@@ -20,10 +23,12 @@ const HELP = `用法：node sim/balance.ts <步骤> [选项]
   styles    第二步：四种电脑玩家对比（4人局）
   overall   第三、四步：整体平衡与逐项统计
   abc       移栽 A、B、C 三版对比（docs/spec-v0.6.md）
+  tune      里程碑四种规则下，各能力分别值多少分；用 --json 存成文件
+  milestones 里程碑 M1–M4 对比，--tunings 给出上一步的文件，--only 如 M1,M3
   toggles   第四步：开关对比，同一种子每次只关一项
 选项：--players 3,4,5,6  --games N  --seed 1  --workers N  --override '<JSON>'  --only 关键字（toggles 只跑部分项目）  --json 文件（另存原始统计）`;
 
-/** 每一步都核对：57张牌各在一处、没有遗漏。 */
+/** 每一步都核对：每张牌各在一处、没有遗漏。 */
 function assertCards(rs: Ruleset, s: GameState): void {
   const all = [...s.deck, ...s.discard, ...s.nursery, ...s.players.flatMap((p) => [...p.hand, ...p.planted, ...p.placed.map((x) => x.card)])];
   if (all.length !== Object.keys(rs.cards).length || new Set(all).size !== all.length) throw new Error(`牌数不守恒：${all.length}`);
@@ -75,16 +80,18 @@ async function main(): Promise<void> {
     allowPositionals: true,
     options: {
       players: { type: 'string', default: '3,4,5,6' }, games: { type: 'string', default: '1000' }, seed: { type: 'string', default: '1' }, workers: { type: 'string', default: String(availableParallelism()) },
-      override: { type: 'string', default: '{}' }, only: { type: 'string', default: '' }, json: { type: 'string', default: '' },
+      tunings: { type: 'string', default: '' }, override: { type: 'string', default: '{}' }, only: { type: 'string', default: '' }, json: { type: 'string', default: '' },
     },
   });
   const games = Number(v.games);
   const players = v.players.split(',').map(Number);
   const overrides = JSON.parse(v.override) as RulesetOverrides;
   const rs = createRuleset(overrides);
-  const split = (job: Omit<Extract<Job, { kind: 'study' }>, 'kind' | 'games' | 'seed' | 'style'> & { style?: Style }): Job[] => {
-    const shards = Math.min(16, games); // 固定分片数，结果与并行数无关
-    return Array.from({ length: shards }, (_, i) => ({ kind: 'study', style: 'full', ...job, seed: `${v.seed}:${i}`, games: Math.floor(games / shards) + (i < games % shards ? 1 : 0) }));
+  const split = (job: Omit<Extract<Job, { kind: 'study' }>, 'kind' | 'games' | 'seed' | 'style'> & { style?: Style; half?: boolean }): Job[] => {
+    const { half, ...rest } = job;
+    const all = half ? Math.ceil(games / 2) : games;
+    const shards = Math.min(16, all); // 固定分片数，结果与并行数无关
+    return Array.from({ length: shards }, (_, i) => ({ kind: 'study', style: 'full', ...rest, seed: `${v.seed}:${i}`, games: Math.floor(all / shards) + (i < all % shards ? 1 : 0) }));
   };
   const run = async (job: Parameters<typeof split>[0]): Promise<Study> => mergeStudies(await runAll<Study>(split(job), Number(v.workers)));
   const raw: Record<string, unknown> = {};
@@ -112,6 +119,14 @@ async function main(): Promise<void> {
     case 'abc':
       for (const n of players) await compare(rs, run, raw, n, games, v.seed);
       break;
+    case 'tune':
+      for (const m of picked(v.only)) raw[m] = await tune(m, players, games, v.seed, Number(v.workers));
+      break;
+    case 'milestones': {
+      const tunings = v.tunings ? JSON.parse(readFileSync(v.tunings, 'utf8')) as Record<string, Tuning> : {};
+      for (const n of players) await milestones(rs, run, raw, n, picked(v.only), tunings, games, v.seed);
+      break;
+    }
     case 'toggles':
       for (const n of players) await toggles(rs, run, raw, n, overrides, v.only, games, v.seed);
       break;
@@ -207,8 +222,9 @@ function overall(rs: Ruleset, s: Study, n: number, title: string): string {
 
 // ---------- 移栽 A、B、C ----------
 
-const draws = { abilities: { skills: { protezione: { gainCard: false, drawCards: 1 } } } } satisfies RulesetOverrides;
-const VARIANTS: Record<string, RulesetOverrides> = { A: {}, B: draws, C: { ...draws, plantSkills: { acero: 'trapianto' } } };
+// C 为现行规则（设计者选定），A、B 是当时的对照
+const old = { plantSkills: { acero: 'protezione' } } satisfies RulesetOverrides;
+const VARIANTS: Record<string, RulesetOverrides> = { A: { ...old, abilities: { skills: { protezione: { gainCard: true, drawCards: 0 } } } }, B: old, C: {} };
 
 async function compare(rs: Ruleset, run: (job: { overrides: RulesetOverrides; players: number }) => Promise<Study>, raw: Record<string, unknown>, n: number, games: number, seed: string): Promise<void> {
   const all: Study[] = [];
@@ -252,6 +268,94 @@ async function compare(rs: Ruleset, run: (job: { overrides: RulesetOverrides; pl
   console.log(out.join('\n'));
 }
 
+// ---------- 里程碑 M1–M4 ----------
+
+const M = (threshold: number, points: number): RulesetOverrides => ({ config: { milestone_points_threshold: threshold, milestone_points: points } });
+const MILESTONES: Record<string, { zh: string; over: RulesetOverrides }> = {
+  M1: { zh: '3个拿3分', over: M(3, 3) }, M2: { zh: '3个拿2分', over: M(3, 2) }, M3: { zh: '4个拿3分', over: M(4, 3) }, M4: { zh: '4个拿2分', over: M(4, 2) },
+};
+const picked = (only: string): string[] => Object.keys(MILESTONES).filter((m) => !only || only.split(',').includes(m));
+
+/** 随机让一半能力不起作用，比较得分，得到各能力值多少分；各人数合并，再按剩余轮数整理成不减的曲线。 */
+async function tune(m: string, players: number[], games: number, seed: string, workers: number): Promise<Tuning> {
+  const { over, zh } = MILESTONES[m]!;
+  const diff = Object.fromEntries(ATTRIBUTES.map((a) => [a, [] as { v: number; w: number; left: number }[]]));
+  for (const n of players) {
+    const r = mergeReports(await runAll<SimReport>(Array.from({ length: 16 }, (_, i) => ({ kind: 'measure', players: n, overrides: over, seed: `${seed}:${i}`, games: Math.ceil(games / 16) })), workers));
+    for (const a of ATTRIBUTES) r.milestones[a].ability.forEach((real, round) => {
+      const dud = r.milestones[a].points[round]!;
+      if (round && real.n > 1 && dud.n > 1) diff[a]!.push({ v: real.score / real.n - dud.score / dud.n, w: 1 / (1 / real.n + 1 / dud.n), left: r.milestones[a].ability.length - 1 - round });
+    });
+  }
+  const out = Object.fromEntries(ATTRIBUTES.map((a) => {
+    const rows = diff[a]!;
+    const at = [0, 1, 2, 3, 4, 5].map((left) => { const xs = rows.filter((x) => x.left === left); const w = sum(xs.map((x) => x.w)); return { v: w ? sum(xs.map((x) => x.v * x.w)) / w : 0, w: w || 1e-6, k: 1 }; });
+    if (a !== 'habitat') at[0] = { v: 0, w: 1e9, k: 1 }; // 只有生物走廊在占领当轮就可能有用
+    const pool: typeof at = [];
+    for (const x of at) {
+      pool.push({ ...x });
+      while (pool.length > 1 && pool.at(-2)!.v > pool.at(-1)!.v) { const y = pool.pop()!; const z = pool.pop()!; pool.push({ v: (y.v * y.w + z.v * z.w) / (y.w + z.w), w: y.w + z.w, k: y.k + z.k }); }
+    }
+    return [a, pool.flatMap((x) => Array<number>(x.k).fill(Math.max(0, Math.round(20 * x.v) / 20)))];
+  })) as Tuning;
+  console.log(`\n${m}（${zh}）能力估值，按占领后剩余轮数\n\n${head('能力', '0', '1', '2', '3', '4', '5')}`);
+  for (const a of ATTRIBUTES) console.log(row(`${ATTR[a].zh}`, ...out[a].map((x) => x.toFixed(2))));
+  return out;
+}
+
+type MJob = { overrides: RulesetOverrides; players: number; tuning?: Tuning; plans?: MilestonePlan[]; outcomes?: boolean; half?: boolean };
+async function milestones(rs: Ruleset, run: (job: MJob) => Promise<Study>, raw: Record<string, unknown>, n: number, ms: string[], tunings: Record<string, Tuning>, games: number, seed: string): Promise<void> {
+  const PLANS: [MilestonePlan, MilestonePlan][] = [['mix', 'points'], ['ability', 'points'], ['ability', 'mix']];
+  const PLAN = { free: '自己决定', ability: '只拿能力', points: '只拿分', mix: '前三轮能力、后三轮拿分' };
+  const all: { free: Study; duel: { share: number; gap: number }[]; perk: { users: number; win: number; score: number }[] }[] = [];
+  for (const m of ms) {
+    const { over } = MILESTONES[m]!;
+    const job = { overrides: over, players: n, ...(tunings[m] && { tuning: tunings[m] }) };
+    const free = await run({ ...job, outcomes: true });
+    const duel = [];
+    for (const [a, b] of PLANS) {
+      // 双方各占一半座位，交错入座；同一批牌局换边再打一次
+      const side = (x: MilestonePlan, y: MilestonePlan): MilestonePlan[] => Array.from({ length: n }, (_, i) => (i % 2 ? y : x));
+      const [p, q] = [await run({ ...job, plans: side(a, b), half: true }), await run({ ...job, plans: side(b, a), half: true })];
+      const t = (k: MilestonePlan): { n: number; wins: number; score: number } => { const [x, y] = [p.planWins[k]!, q.planWins[k]!]; return { n: x.n + y.n, wins: x.wins + y.wins, score: x.score + y.score }; };
+      duel.push({ share: t(a).wins / (t(a).wins + t(b).wins), gap: t(a).score / t(a).n - t(b).score / t(b).n });
+    }
+    const perk = [];
+    for (const [i, a] of ATTRIBUTES.entries()) {
+      const s = await run({ ...job, outcomes: true, overrides: { ...over, abilities: { milestones: { [a]: { type: 'none' } as never } } } });
+      let [users, on, off, gain] = [0, 0, 0, 0];
+      free.log.used.forEach((u, k) => { if (u & (1 << (5 + i))) { users++; on += free.log.win[k]! / 60; off += s.log.win[k]! / 60; gain += free.log.score[k]! - s.log.score[k]!; } });
+      perk.push({ users, win: (100 * (on - off)) / users, score: gain / users });
+    }
+    all.push({ free, duel, perk });
+    raw[`${n}:${m}`] = { free: { ...free, log: null }, duel, perk };
+  }
+  const seats = games * n;
+  const idx = Array.from({ length: rs.config.rounds }, (_, i) => i + 1);
+  const line = (name: string, f: (x: (typeof all)[number]) => string): string => row(name, ...all.map(f));
+  const top = (x: string): string => head(x, ...ms.map((m) => `${m} ${MILESTONES[m]!.zh}`));
+  const count = (s: Study, k: 'ability' | 'points', i?: number): number => sum(ATTRIBUTES.map((a) => sum(s.milestones[a]![k].map((x, j) => (i === undefined || i === j ? x.n : 0)))));
+  const share = (s: Study, i?: number): number => count(s, 'ability', i) / (count(s, 'ability', i) + count(s, 'points', i));
+  const mark = (x: number, lo: number, hi: number): string => (x < lo ? ' ↓' : x > hi ? ' ↑' : ' ✓');
+  const total = 6 * (rs.config.milestone_slots[n] ?? 0);
+  const out = [`### 里程碑 M1–M4  ${n}人局  每版${games}局  种子${seed}\n`, '✓ 达标，↑ 偏高，↓ 偏低。\n',
+    top(`打法对战（双方各${n / 2}人，前者胜率；分差）`),
+    ...PLANS.map(([a, b], i) => line(`${PLAN[a]} 对 ${PLAN[b]}`, (x) => `${pct(x.duel[i]!.share)}${i ? '' : mark(x.duel[i]!.share, 0.45, 0.6)}（${signed(x.duel[i]!.gap)}）`)),
+    '\n' + top('电脑自己决定时'),
+    line('拿能力占全部占领', (x) => pct(share(x.free)) + mark(share(x.free), 0.4, 0.6)),
+    line('第3轮结束时剩余名额', (x) => { const y = x.free.slots[3]! / games / total; return pct(y) + (y >= 0.4 ? ' ✓' : ' ↓'); }),
+    line('人均占领', (x) => ((count(x.free, 'ability') + count(x.free, 'points')) / seats).toFixed(2)),
+    ...idx.map((i) => line(`第${i}轮：每局占领（其中能力）`, (x) => `${((count(x.free, 'ability', i) + count(x.free, 'points', i)) / games).toFixed(2)}（${pct(share(x.free, i))}）`)),
+    '\n' + top('能力选择率（可选时被选，按玩家）'),
+    ...ATTRIBUTES.map((a) => line(`${ATTR[a].zh} ${rs.abilities.milestones[a].zh}`, (x) => { const m = x.free.milestones[a]!; return pct(sum(m.ability.map((y) => y.n)) / m.offered); })),
+    '\n' + top('有这项能力比没有时，选它的人胜率变化（百分点）/ 得分变化'),
+    ...ATTRIBUTES.map((a, i) => line(`${ATTR[a].zh} ${rs.abilities.milestones[a].zh}`, (x) => `${signed(x.perk[i]!.win)} / ${x.perk[i]!.score > 0 ? '+' : ''}${x.perk[i]!.score.toFixed(2)}`)),
+    '\n' + top('公园（相对平均）'),
+    ...Object.keys(rs.parks).map((p) => line(rs.parks[p]!.name, (x) => { const y = (x.free.parks[p]!.wins / x.free.parks[p]!.n) * n; return y.toFixed(2) + mark(y, 0.8, 1.2).replace(' ✓', ''); })),
+    line('平均总分', (x) => (x.free.score.total / seats).toFixed(1)), line('有人抽不到牌的对局', (x) => pct(x.free.noDraw.games / games)), ''];
+  console.log(out.join('\n'));
+}
+
 // ---------- 开关对比 ----------
 
 async function toggles(rs: Ruleset, run: (job: { overrides: RulesetOverrides; players: number; outcomes?: boolean }) => Promise<Study>, raw: Record<string, unknown>, n: number, base: RulesetOverrides, only: string, games: number, seed: string): Promise<void> {
@@ -264,7 +368,7 @@ async function toggles(rs: Ruleset, run: (job: { overrides: RulesetOverrides; pl
     ...SKILL_IDS.map((k, i) => ({ key: `skill:${k}`, name: skillText(rs, k).zh, bit: i, over: off({ skills: { [k]: { enabled: false } } }) })),
     ...ATTRIBUTES.map((a, i) => ({ key: `perk:${a}`, name: `${ATTR[a].zh} ${rs.abilities.milestones[a].zh}`, bit: 5 + i, over: off({ milestones: { [a]: { type: 'none' } as never } }) })),
     ...Object.keys(rs.parks).map((p) => ({ key: `park:${p}`, name: `${rs.parks[p]!.name} 的专属技能`, bit: -1, park: p, over: off({ parks: { [p]: null as never } }) })),
-    { key: 'gain', name: '庇护“获得对方的牌”', bit: 0, over: off({ skills: { protezione: { gainCard: false } } }) },
+    { key: 'gain', name: '庇护后抽一张牌', bit: 0, over: off({ skills: { protezione: { drawCards: 0 } } }) },
   ].filter((x) => keep(x.key));
   if (!items.length) return;
   const on = await run({ overrides: base, players: n, outcomes: true });
@@ -313,5 +417,6 @@ function gameLog(rs: Ruleset, n: number, seed: string): string {
 if (isMainThread) await main();
 else {
   const j = workerData as Job;
-  parentPort!.postMessage(j.kind === 'random' ? randomGames(j.players, j.games, j.seed) : study({ ...j, ruleset: createRuleset(j.overrides) }));
+  if (j.kind === 'study' && j.tuning) setTuning(j.tuning);
+  parentPort!.postMessage(j.kind === 'measure' ? simulate({ ...j, style: 'full', measureAbilities: true, ruleset: createRuleset(j.overrides) }) : j.kind === 'random' ? randomGames(j.players, j.games, j.seed) : study({ ...j, ruleset: createRuleset(j.overrides) }));
 }

@@ -8,6 +8,15 @@ export interface Version { id: string; date: string; title: string; rules: strin
 
 export const VERSIONS: readonly Version[] = [
   {
+    id: 'v0.7', date: '2026-12-22', title: '移栽定案，60张植物',
+    rules: [
+      '庇护抵消移栽后，移栽牌进弃牌堆，打出庇护的人抽一张牌，不再获得对方的牌。',
+      '欧洲槭的技能由庇护改为移栽。',
+      '刺槐、悬铃木和白蜡树各加1张，植物牌共60张。',
+    ],
+    app: ['电脑按新规则重新估算里程碑能力的价值。'],
+  },
+  {
     id: 'v0.6', date: '2026-12-21', title: '技能后可再种一棵',
     rules: [
       '用完育苗、再生或移栽后，可以再从手里种一棵，也可以不种。',

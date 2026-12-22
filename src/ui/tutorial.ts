@@ -26,7 +26,7 @@ export function tutorialOptions(): NewGameOptions {
         'acero#1', 'carpino#1', 'taxodio#1', // 苗圃
         'cedro#1', 'salice#1', 'ippocastano#1', // 第一轮抽牌，从 Portello 开始
         'ginkgo#1', 'tiglio#1', 'robinia#1', 'carpino#2', // 第二轮，从 Sempione 开始；玩家的森林能力多抽一张
-        'pino_nero#1', 'ciliegio#1', 'ontano#1',
+        'pino_nero#1', 'frassino#3', 'ciliegio#1', 'ontano#1',
       ],
     },
   };
@@ -85,7 +85,7 @@ export const SCRIPT: readonly Beat[] = [
     text: '用完技能，还可以从手里再种一棵。但手牌用掉不会补，七叶树马上有用，这次点“不种了”。' },
   ...auto(PORTELLO, { type: 'skill', skill: 'trapianto', own: 'betulla#1', target: NORD, theirs: 'farnia#1' }),
   { kind: 'do', step: 10, title: '庇护', focus: '.sheet-foot .primary:enabled', action: { type: 'respond', with: 'protezione', card: 'ippocastano#1' },
-    text: 'Portello 用刚换走的白杨发动移栽，要拿桦树换你的欧洲栎。打出七叶树抵消，还能得到这张白杨。' },
+    text: 'Portello 用刚换走的白杨发动移栽，要拿桦树换你的欧洲栎。打出七叶树抵消，再抽一张牌。' },
   ...auto(PORTELLO, { type: 'skip_plant' }),
   { kind: 'do', step: 10, title: '第二次占领', focus: '[data-act="tok|m:habitat:ability"]', action: { type: 'milestone', attribute: 'habitat', choice: 'ability' },
     text: '每轮都有一次占领机会，这轮占栖息、拿能力。它让你在事件比较时多算1个，马上就能用。' },

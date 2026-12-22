@@ -2,7 +2,7 @@ import {
   activePerk, countAttribute, nextFloat, nextInt, qualified, scoreOf, slotsLeft, type Action, type Attribute, type CardId, type PlayerId, type PlayerView, type RngHolder, type SkillId,
 } from '../engine/index.ts';
 import { combinations } from '../engine/legal.ts';
-import { abilityValue, afterTransplant, blockChance, drawGain, makeContext, plantedValue, positionValue, samples, valuesAdding, waitValue, type Context, type Weights } from './evaluate.ts';
+import { BALANCED, abilityValue, afterTransplant, blockChance, drawGain, makeContext, plantedValue, positionValue, samples, valuesAdding, waitValue, type Context, type MilestonePlan, type Weights } from './evaluate.ts';
 
 /**
  * full（均衡型，即“普通”）：综合所有得分来源、剩余轮数和手牌价值，始终选自己认为最好的。
@@ -23,7 +23,7 @@ const EASY_SLIP = 0.35;
 const SLIPS = new Set<Action['type']>(['open', 'place', 'skill', 'plant', 'exchange', 'discard', 'milestone']);
 
 /** 从合法动作中选一个。只读取 view，因此无法偷看隐藏信息。 */
-export function chooseAction(view: PlayerView, legal: readonly Action[], style: Style, rng: RngHolder): Action {
+export function chooseAction(view: PlayerView, legal: readonly Action[], style: Style, rng: RngHolder, plan?: MilestonePlan): Action {
   if (style === 'random') {
     // 先抽动作类型再抽动作，避免组合数多的动作淹没其他动作
     const can = legal.filter((a) => a.type !== 'unplace' && a.type !== 'unready');
@@ -41,7 +41,7 @@ export function chooseAction(view: PlayerView, legal: readonly Action[], style: 
     }
   });
   if (options.length === 1) return options[0]!;
-  const ctx = makeContext(view, WEIGHTS[style]);
+  const ctx = makeContext(view, plan ? { ...(WEIGHTS[style] ?? BALANCED), plan } : WEIGHTS[style]);
   const ranked = options.map((action) => ({ action, value: actionValue(ctx, action, style) }));
   const top = Math.max(...ranked.map((x) => x.value));
   let best = ranked.filter((x) => x.value > top - 1e-9);
